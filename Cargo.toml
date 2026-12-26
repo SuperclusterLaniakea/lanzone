@@ -1,0 +1,68 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/lanzone-proto",
+    "crates/lanzone-crypto",
+    "crates/lanzone-discovery",
+    "crates/lanzone-transport",
+    "crates/lanzone-media",
+    "crates/lanzone-core",
+    "crates/lanzone-ui-api",
+    "crates/lanzone-platform",
+    "crates/lanzone-uniffi",
+    "crates/lanzone-desktop",
+    "crates/lanzone-cli",
+]
+
+# GPUI 0.3.0 使用了 stable Rust 尚不稳定的 str::trim_prefix 与 mem::DropGuard；
+# 本地补丁仅做等价替换，使项目可继续锁定 stable 工具链。
+[patch.crates-io]
+gpui = { path = "third_party/gpui" }
+gpui-macros = { path = "third_party/gpui-macros" }
+
+[workspace.package]
+version = "0.6.1"
+edition = "2021"
+license = "Apache-2.0"
+authors = ["LanZone"]
+
+[workspace.dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util", "signal", "fs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+prost = "0.13"
+hmac = "0.12"
+sha2 = "0.10"
+hkdf = "0.12"
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+rand = "0.8"
+hex = "0.4"
+base64 = "0.22"
+socket2 = { version = "0.5", features = ["all"] }
+clap = { version = "4", features = ["derive"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+thiserror = "2"
+anyhow = "1"
+local-ip-address = "0.6"
+quinn = "0.11"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rcgen = "0.13"
+aes-gcm = "0.10"
+rusqlite = { version = "0.32", features = ["bundled"] }
+bytes = "1"
+chrono = "0.4"
+qrcode = "0.14"
+
+unicode-segmentation = "1"
+gpui = "0.3.0"
+gpui_platform = "0.3.0"
+
+lanzone-proto = { path = "crates/lanzone-proto" }
+lanzone-crypto = { path = "crates/lanzone-crypto" }
+lanzone-discovery = { path = "crates/lanzone-discovery" }
+lanzone-transport = { path = "crates/lanzone-transport" }
+lanzone-media = { path = "crates/lanzone-media" }
+lanzone-core = { path = "crates/lanzone-core" }
+lanzone-ui-api = { path = "crates/lanzone-ui-api" }
+lanzone-platform = { path = "crates/lanzone-platform" }

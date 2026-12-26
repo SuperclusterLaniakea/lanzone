@@ -1,0 +1,47 @@
+syntax = "proto3";
+package lanzone.v1;
+
+// 发现与认证消息（UDP 广播/单播，外层带 7 字节帧头）
+message DiscoveryEnvelope {
+  oneof payload {
+    Hello hello = 1;
+    Challenge challenge = 2;
+    Ack ack = 3;
+  }
+}
+
+message Hello {
+  uint32 version = 1;
+  string zone_name = 2;        // 明文，仅用于快速过滤 zone
+  bytes node_id = 3;           // 16 bytes: SHA256(ed25519_pubkey)[0..16]
+  bytes pubkey = 4;            // 32 bytes: Ed25519 公钥
+  bytes nonce = 5;             // 24 bytes 随机，防重放
+  string nickname = 6;         // 自定义名称
+  string os = 7;               // windows / linux / android
+  uint32 caps = 8;             // 能力位掩码
+  uint32 udp_port = 9;         // 发现端口，便于同机多实例
+  uint32 transport_port = 10;  // QUIC/TCP 传输监听端口
+  string zone_id = 11;         // HKDF(zone_name, zone_token) 派生标识，用于名称+Token 双重快速过滤
+}
+
+message Challenge {
+  uint32 version = 1;
+  bytes node_id = 2;           // B 的 node_id
+  bytes nonce = 3;             // B 的 nonce_B
+  bytes echo_nonce = 4;        // 回显 A 的 nonce_A
+  bytes mac = 5;               // HMAC-SHA256(zone_key, "challenge"||nonce_A||nonce_B||node_id_B||node_id_A)
+}
+
+message Ack {
+  uint32 version = 1;
+  bytes node_id = 2;           // A 的 node_id
+  bytes echo_nonce = 3;        // 回显 B 的 nonce_B
+  bytes mac = 4;               // HMAC-SHA256(zone_key, "ack"||nonce_A||nonce_B||node_id_A||node_id_B)
+}
+
+// 后续 Phase 2 的对等消息帧（QUIC/TCP stream）
+message PeerEnvelope {
+  uint32 version = 1;
+  uint32 kind = 2;             // 1=CONTROL 2=MESSAGE 3=FILE_CHUNK 4=PREVIEW
+  bytes payload = 3;
+}

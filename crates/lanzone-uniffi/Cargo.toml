@@ -1,0 +1,31 @@
+[package]
+name = "lanzone-uniffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["lib", "cdylib"]
+
+[features]
+uniffi-cli = ["uniffi/cli"]
+
+[[bin]]
+name = "lanzone-uniffi-bindgen"
+path = "src/bin/bindgen.rs"
+required-features = ["uniffi-cli"]
+
+[dependencies]
+lanzone-core.workspace = true
+lanzone-ui-api.workspace = true
+lanzone-media.workspace = true
+tokio.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uniffi = "0.29"
+
+[target.'cfg(target_os = "android")'.dependencies]
+# cpal/Oboe 通过 ndk_context 获取 JavaVM 与 Context 才能打开 AudioRecord/Track。
+# JNA loadIndirect 不会触发 JNI_OnLoad，因此由 Kotlin 调用 initNativeContext 显式初始化。
+ndk-context = "0.1"
+jni = "0.21"

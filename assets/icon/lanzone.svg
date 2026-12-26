@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="LanZone">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f0fcff"/>
+      <stop offset=".5" stop-color="#d6f6fa"/>
+      <stop offset="1" stop-color="#b0e6ff"/>
+    </linearGradient>
+    <radialGradient id="halo" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#ffffff" stop-opacity=".72"/>
+      <stop offset="1" stop-color="#0ea5e9" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="orb" cx="38%" cy="34%" r="72%">
+      <stop offset="0" stop-color="#f5ffff"/>
+      <stop offset=".18" stop-color="#a8f1ff"/>
+      <stop offset=".42" stop-color="#4ccff0"/>
+      <stop offset=".72" stop-color="#1ca5e4"/>
+      <stop offset="1" stop-color="#1084d4"/>
+    </radialGradient>
+    <linearGradient id="ring" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2ed5b8"/>
+      <stop offset="1" stop-color="#1a98e8"/>
+    </linearGradient>
+    <clipPath id="tile"><rect x="8" y="8" width="496" height="496" rx="112"/></clipPath>
+  </defs>
+  <g clip-path="url(#tile)">
+    <rect x="8" y="8" width="496" height="496" rx="112" fill="url(#bg)"/>
+    <circle cx="256" cy="256" r="210" fill="url(#halo)"/>
+    <g stroke="#18a8d6" stroke-opacity=".58" stroke-width="6.4" stroke-linecap="round">
+      <line x1="256" y1="164" x2="256" y2="87"/>
+      <line x1="336" y1="302" x2="402" y2="341"/>
+      <line x1="176" y1="302" x2="110" y2="341"/>
+    </g>
+    <g fill="none" stroke="url(#ring)" stroke-width="12.6" stroke-linecap="round">
+      <path d="M 150 125 A 169 169 0 0 1 362 125"/>
+      <path d="M 423 230 A 169 169 0 0 1 317 414"/>
+      <path d="M 195 414 A 169 169 0 0 1 89 230"/>
+    </g>
+    <g fill="#ffffff" stroke="#26bed6" stroke-width="5">
+      <circle cx="256" cy="87" r="18"/>
+      <circle cx="402" cy="341" r="18"/>
+      <circle cx="110" cy="341" r="18"/>
+    </g>
+    <circle cx="256" cy="256" r="92" fill="#4cd5d0" opacity=".24" filter="blur(18px)"/>
+    <circle cx="256" cy="256" r="92" fill="url(#orb)"/>
+    <ellipse cx="225" cy="221" rx="27" ry="22" fill="#ffffff" opacity=".58"/>
+  </g>
+</svg>
