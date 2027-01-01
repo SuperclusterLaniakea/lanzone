@@ -20,9 +20,9 @@ EXE = os.path.join(ROOT, "target", "debug", "lanzone-cli.exe")
 if not os.path.exists(EXE):
     EXE = os.path.join(ROOT, "target", "debug", "lanzone-cli")
 
-COMMON = ["--name", "share-e2e-zone", "--token", "share-e2e-secret", "--port", "45811"]
-HOST_COMMON = COMMON + ["--transport-port", "45812"]
-CLIENT_COMMON = COMMON + ["--transport-port", "45813"]
+COMMON = ["--name", "share-e2e-zone", "--token", "share-e2e-secret", "--port", "50311"]
+HOST_COMMON = COMMON + ["--transport-port", "50312"]
+CLIENT_COMMON = COMMON + ["--transport-port", "50313"]
 
 tmp = tempfile.mkdtemp(prefix="lanzone-share-")
 shared = os.path.join(tmp, "共享资料")

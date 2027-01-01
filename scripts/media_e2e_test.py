@@ -54,7 +54,7 @@ alice = None
 try:
     bob_cmd = [
         CLI, "serve", "--name", ZONE, "--token", TOKEN, "--nickname", "Bob",
-        "--port", "45796", "--transport-port", "45744",
+        "--port", "50296", "--transport-port", "50244",
         "--profile", os.path.join(WORK, "bob"),
         "--save-root", os.path.join(WORK, "bob-recv"),
         "--once", "40",
@@ -70,7 +70,7 @@ try:
 
     alice_cmd = [
         CLI, "call", "--peer", bob_id, "--name", ZONE, "--token", TOKEN, "--nickname", "Alice",
-        "--port", "45796", "--transport-port", "45745",
+        "--port", "50296", "--transport-port", "50245",
         "--profile", os.path.join(WORK, "alice"),
         "--save-root", os.path.join(WORK, "alice-recv"),
         "--wait", "12",

@@ -688,6 +688,8 @@ pub enum UiCommand {
         text: String,
     },
     CancelTransfer { transfer_id: String },
+    PauseTransfer { transfer_id: String },
+    ResumeTransfer { transfer_id: String },
 }
 
 /// 仅在首次通话或收到媒体信令时初始化媒体协调器，避免空载常驻 HashMap 与录制对象。
@@ -2043,6 +2045,16 @@ pub fn start_controller(mut settings: AppSettings) -> (mpsc::Sender<UiCommand>, 
                         UiCommand::CancelTransfer { transfer_id } => {
                             if let Err(e) = service.cancel_transfer(&transfer_id).await {
                                 let _ = evt_tx.send(UiEvent::Error(format!("取消传输失败: {e}"))).await;
+                            }
+                        }
+                        UiCommand::PauseTransfer { transfer_id } => {
+                            if let Err(e) = service.pause_transfer(&transfer_id).await {
+                                let _ = evt_tx.send(UiEvent::Error(format!("暂停传输失败: {e}"))).await;
+                            }
+                        }
+                        UiCommand::ResumeTransfer { transfer_id } => {
+                            if let Err(e) = service.resume_transfer(&transfer_id).await {
+                                let _ = evt_tx.send(UiEvent::Error(format!("恢复传输失败: {e}"))).await;
                             }
                         }
                     }

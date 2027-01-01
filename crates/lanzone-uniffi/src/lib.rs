@@ -183,6 +183,21 @@ impl LanZoneClient {
         });
     }
 
+    /// 暂停发送端传输：分片循环挂起，接收端保留已写入内容
+    pub fn pause_transfer(&self, transfer_id: String) {
+        let _ = self.cmd_tx.try_send(UiCommand::PauseTransfer { transfer_id });
+    }
+
+    /// 恢复已暂停的传输：从断点继续推送剩余分片
+    pub fn resume_transfer(&self, transfer_id: String) {
+        let _ = self.cmd_tx.try_send(UiCommand::ResumeTransfer { transfer_id });
+    }
+
+    /// 取消传输：通知对端并停止后续分片读写
+    pub fn cancel_transfer(&self, transfer_id: String) {
+        let _ = self.cmd_tx.try_send(UiCommand::CancelTransfer { transfer_id });
+    }
+
     pub fn set_receive_mode(&self, mode: ReceiveModeBridge) {
         let _ = self.cmd_tx.try_send(UiCommand::SetReceiveMode(mode.into()));
     }

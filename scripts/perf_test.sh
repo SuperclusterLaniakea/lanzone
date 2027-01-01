@@ -24,7 +24,7 @@ measure() {
 }
 
 echo "=== LanZone 空载内存基线 ==="
-"$EXE" serve --name perf-zone --token perf-token --port 45792 --transport-port 45752 \
+"$EXE" serve --name perf-zone --token perf-token --port 50292 --transport-port 50252 \
     --profile .tools/perf-profile --once 12 >/dev/null 2>&1 &
 PID=$!
 sleep 4

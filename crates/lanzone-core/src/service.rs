@@ -206,6 +206,8 @@ struct Inner {
     limiter: Mutex<RateLimiter>,
     blacklist: std::sync::Mutex<HashSet<String>>,
     cancelled: Mutex<HashSet<String>>,
+    /// 发送端已暂停的传输：分片循环在此等待，直到恢复或取消
+    paused: Mutex<HashSet<String>>,
     invisible: AtomicBool,
     started_at: Instant,
     save_root: PathBuf,
@@ -273,6 +275,7 @@ impl LanZoneService {
             limiter: Mutex::new(RateLimiter::default()),
             blacklist: std::sync::Mutex::new(HashSet::new()),
             cancelled: Mutex::new(HashSet::new()),
+            paused: Mutex::new(HashSet::new()),
             invisible: AtomicBool::new(config.invisible),
             started_at: Instant::now(),
             save_root: config.save_root.clone(),
@@ -615,6 +618,18 @@ impl LanZoneService {
         Ok(())
     }
 
+    /// 暂停发送端分片：发送循环挂起，接收端保持已写入内容，恢复后从断点继续。
+    pub async fn pause_transfer(&self, transfer_id: &str) -> Result<()> {
+        self.inner.paused.lock().await.insert(transfer_id.to_string());
+        Ok(())
+    }
+
+    /// 恢复已暂停的传输：发送循环从当前偏移继续推送剩余分片。
+    pub async fn resume_transfer(&self, transfer_id: &str) -> Result<()> {
+        self.inner.paused.lock().await.remove(transfer_id);
+        Ok(())
+    }
+
     pub async fn send_text(&self, peer_id: &str, text: impl Into<String>) -> Result<i64> {
         if self.is_blacklisted(peer_id) {
             return Err(Error::PolicyRejected("对方在黑名单中".into()));
@@ -952,7 +967,8 @@ impl LanZoneService {
             transfer_id: transfer_id.to_string(),
             accept,
             save_as: save_as.as_ref().map(|p| p.to_string_lossy().to_string()),
-            resume_offset: 0,
+            // 断点续传：把目标路径已有写入量作为偏移告知发送方（仅单文件启用）
+            resume_offset: probe_resume_offset(&self.inner, &offer, &save_as),
             reason: if accept {
                 None
             } else {
@@ -1026,6 +1042,23 @@ async fn send_path_inner(
         .ok_or_else(|| Error::NotConnected(peer_id.to_string()))?;
     let id_arr: [u8; 16] = hex::decode(&transfer_id).unwrap().try_into().unwrap();
 
+    // 断点续传：接收方在 Decision.resume_offset 携带已写入字节数（当前仅单文件传输启用）
+    let mut start_offset = 0u64;
+    if files.len() == 1 && decision.resume_offset > 0 && decision.resume_offset < files[0].size {
+        start_offset = decision.resume_offset;
+    }
+
+    // 发送端进度：每 300ms 节流上报一次（含续传起点），驱动本地暂停/取消 UI
+    let mut sent_total = if files.len() == 1 { start_offset } else { 0 };
+    let mut last_emit = Instant::now();
+    let _ = _events
+        .send(ServiceEvent::TransferProgress {
+            transfer_id: transfer_id.clone(),
+            received: sent_total,
+            total: total_size,
+        })
+        .await;
+
     for LocalFile {
         rel_path,
         abs_path,
@@ -1034,11 +1067,21 @@ async fn send_path_inner(
     } in &files
     {
         let mut file = File::open(abs_path)?;
-        let mut offset = 0u64;
+        let mut offset = if files.len() == 1 { start_offset } else { 0 };
+        if offset > 0 {
+            file.seek(SeekFrom::Start(offset))?;
+        }
         let mut buf = vec![0u8; CHUNK_SIZE];
         loop {
             if inner.cancelled.lock().await.contains(&transfer_id) {
                 return Err(Error::PolicyRejected("传输已取消".into()));
+            }
+            // 暂停：挂起发送循环，等待恢复；QUIC/TCP 流控天然背压接收端
+            while inner.paused.lock().await.contains(&transfer_id) {
+                if inner.cancelled.lock().await.contains(&transfer_id) {
+                    return Err(Error::PolicyRejected("传输已取消".into()));
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
             }
             let n = file.read(&mut buf)?;
             if n == 0 {
@@ -1050,6 +1093,17 @@ async fn send_path_inner(
             w.send_frame(frame_kind::FILE_CHUNK as u8, &frame).await?;
             drop(w);
             offset += n as u64;
+            sent_total += n as u64;
+            if last_emit.elapsed() >= Duration::from_millis(300) {
+                last_emit = Instant::now();
+                let _ = _events
+                    .send(ServiceEvent::TransferProgress {
+                        transfer_id: transfer_id.clone(),
+                        received: sent_total.min(total_size),
+                        total: total_size,
+                    })
+                    .await;
+            }
         }
     }
     let done = AppMessage::new(
@@ -1549,7 +1603,7 @@ async fn handle_offer(
         hit
     };
     if auto_accept {
-        register_incoming(inner, events, peer_id, &offer, None).await;
+        let resume_offset = register_incoming(inner, events, peer_id, &offer, None).await;
         let msg = AppMessage::new(
             &inner.my_id,
             my_nick,
@@ -1557,7 +1611,7 @@ async fn handle_offer(
                 transfer_id,
                 accept: true,
                 save_as: None,
-                resume_offset: 0,
+                resume_offset,
                 reason: None,
             }),
         );
@@ -1583,7 +1637,7 @@ async fn handle_offer(
             let _ = send_app_message(inner, peer_id, &msg).await;
         }
         PolicyDecision::AutoAccept => {
-            register_incoming(inner, events, peer_id, &offer, None).await;
+            let resume_offset = register_incoming(inner, events, peer_id, &offer, None).await;
             let from = hex::encode(lanzone_crypto::random_bytes::<8>());
             let msg = AppMessage::new(
                 &from,
@@ -1592,7 +1646,7 @@ async fn handle_offer(
                     transfer_id: transfer_id.clone(),
                     accept: true,
                     save_as: None,
-                    resume_offset: 0,
+                    resume_offset,
                     reason: None,
                 }),
             );
@@ -1616,51 +1670,151 @@ async fn handle_offer(
     }
 }
 
+/// 解析接收文件的目标路径（register_incoming 与续传探测共用，保证路径一致）。
+///
+/// 归档规则在「同名不覆盖」基础上对续传做例外：已存在的同名文件若是
+/// 本次传输的部分写入（长度小于全量）或内容完全一致（长度相等且哈希一致），
+/// 则复用该文件继续写入/跳过，而不是重命名为 `(1)`。
+fn resolve_incoming_path(
+    inner: &Inner,
+    offer: &FileOffer,
+    save_as: &Option<PathBuf>,
+    entry: &FileEntry,
+) -> std::result::Result<PathBuf, String> {
+    match save_as {
+        Some(dir) if offer.files.len() == 1 && dir.extension().is_some() => Ok(dir.clone()),
+        Some(dir) => safe_join(dir, &entry.rel_path).map_err(|e| e.to_string()),
+        None => {
+            let base = inner
+                .save_root
+                .join(fsutil::sanitize_component(&offer.sender_nick));
+            let target = safe_join(&base, &entry.rel_path).map_err(|e| e.to_string())?;
+            if !target.exists() {
+                return Ok(target);
+            }
+            let len = std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
+            let reusable = if len < entry.size {
+                true // 部分写入 → 断点续传
+            } else if len == entry.size {
+                entry.sha256.is_empty()
+                    || sha256_file(&target)
+                        .map(|h| h == entry.sha256)
+                        .unwrap_or(false)
+            } else {
+                false
+            };
+            if reusable {
+                return Ok(target);
+            }
+            // 同名不覆盖：找空闲的 `(n)` 后缀
+            let stem = target
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "file".into());
+            let ext = target.extension().map(|s| s.to_string_lossy().into_owned());
+            let parent = target.parent().unwrap_or(&base).to_path_buf();
+            for i in 1..10_000u32 {
+                let name = match &ext {
+                    Some(e) => format!("{stem} ({i}).{e}"),
+                    None => format!("{stem} ({i})"),
+                };
+                let candidate = parent.join(name);
+                if !candidate.exists() {
+                    return Ok(candidate);
+                }
+            }
+            Err("同名文件过多".into())
+        }
+    }
+}
+
+/// 探测单文件传输的续传偏移：
+/// - 目标路径已有部分写入 → 返回其长度，发送方从该偏移继续；
+/// - 文件已完整且 SHA-256 一致 → 返回全量，发送方跳过发送直接完成；
+/// - 其余情况（目录传输 / 无残留 / 哈希不一致）→ 0，从头传输。
+fn probe_resume_offset(inner: &Inner, offer: &FileOffer, save_as: &Option<PathBuf>) -> u64 {
+    if offer.files.len() != 1 {
+        return 0;
+    }
+    let entry = &offer.files[0];
+    let path = match resolve_incoming_path(inner, offer, save_as, entry) {
+        Ok(p) => p,
+        Err(_) => return 0,
+    };
+    let len = match std::fs::metadata(&path) {
+        Ok(m) => m.len(),
+        Err(_) => return 0,
+    };
+    if len == 0 || len > entry.size {
+        return 0;
+    }
+    if len == entry.size {
+        if entry.sha256.is_empty() {
+            return len;
+        }
+        return if sha256_file(&path).map(|h| h == entry.sha256).unwrap_or(false) {
+            len
+        } else {
+            0
+        };
+    }
+    len
+}
+
 async fn register_incoming(
     inner: &Arc<Inner>,
     events: &mpsc::Sender<ServiceEvent>,
     peer_id: &str,
     offer: &FileOffer,
     save_as: Option<PathBuf>,
-) {
+) -> u64 {
     let mut files = HashMap::new();
+    let mut saved_paths = Vec::new();
+    let mut resume_total = 0u64;
     for entry in &offer.files {
-        let path = match &save_as {
-            Some(dir) if offer.files.len() == 1 && dir.extension().is_some() => dir.clone(),
-            Some(dir) => match safe_join(dir, &entry.rel_path) {
-                Ok(p) => p,
-                Err(e) => {
-                    let _ = events
-                        .send(ServiceEvent::TransferFailed {
-                            transfer_id: offer.transfer_id.clone(),
-                            reason: e.to_string(),
-                        })
-                        .await;
-                    return;
-                }
-            },
-            None => match archive_path(&inner.save_root, &offer.sender_nick, &entry.rel_path) {
-                Ok(p) => p,
-                Err(e) => {
-                    let _ = events
-                        .send(ServiceEvent::TransferFailed {
-                            transfer_id: offer.transfer_id.clone(),
-                            reason: e.to_string(),
-                        })
-                        .await;
-                    return;
-                }
-            },
+        let path = match resolve_incoming_path(inner, offer, &save_as, entry) {
+            Ok(p) => p,
+            Err(e) => {
+                let _ = events
+                    .send(ServiceEvent::TransferFailed {
+                        transfer_id: offer.transfer_id.clone(),
+                        reason: e,
+                    })
+                    .await;
+                return 0;
+            }
         };
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
+        }
+        // 断点续传预填：残留文件视为已写入部分；完整且哈希一致时直接记为已完成
+        let existing = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        let mut written = 0u64;
+        let mut already_done = false;
+        if offer.files.len() == 1 && existing > 0 && existing <= entry.size {
+            if existing == entry.size {
+                let hash_ok = entry.sha256.is_empty()
+                    || sha256_file(&path).map(|h| h == entry.sha256).unwrap_or(false);
+                if hash_ok {
+                    written = existing;
+                    already_done = true;
+                }
+            } else {
+                written = existing;
+            }
+        }
+        if already_done {
+            saved_paths.push(path.clone());
+            resume_total = written;
+        } else {
+            resume_total = written;
         }
         files.insert(
             entry.rel_path.clone(),
             FileProgress {
                 path,
                 size: entry.size,
-                written: 0,
+                written,
                 sha256: entry.sha256.clone(),
                 file: None,
             },
@@ -1675,7 +1829,7 @@ async fn register_incoming(
             total_files: offer.files.len(),
             received: 0,
             total_size: offer.total_size,
-            saved_paths: Vec::new(),
+            saved_paths,
         },
     );
     let _ = events
@@ -1686,6 +1840,7 @@ async fn register_incoming(
             total_size: offer.total_size,
         })
         .await;
+    resume_total
 }
 
 async fn handle_chunk(
@@ -1720,7 +1875,13 @@ async fn handle_chunk(
         return;
     }
     if progress.file.is_none() {
-        match File::options().write(true).create(true).truncate(true).open(&progress.path) {
+        // 续传时 progress.written 已预填残留长度，不得截断已有内容
+        match File::options()
+            .write(true)
+            .create(true)
+            .truncate(progress.written == 0)
+            .open(&progress.path)
+        {
             Ok(f) => progress.file = Some(f),
             Err(e) => {
                 let _ = events
@@ -1847,4 +2008,138 @@ fn list_dir_entries(roots: &[SharedItem], path: &str) -> std::result::Result<Vec
         b_dir.cmp(&a_dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
     Ok(out)
+}
+
+#[cfg(test)]
+mod resume_tests {
+    use super::*;
+    use crate::protocol::FileEntry;
+
+    fn test_inner(save_root: &std::path::Path) -> Arc<Inner> {
+        Arc::new(Inner {
+            links: Mutex::new(HashMap::new()),
+            pending_decisions: Mutex::new(HashMap::new()),
+            incoming_offers: Mutex::new(HashMap::new()),
+            transfers: Mutex::new(HashMap::new()),
+            policy: std::sync::Mutex::new(ReceivePolicy::default()),
+            limiter: Mutex::new(RateLimiter::default()),
+            blacklist: std::sync::Mutex::new(HashSet::new()),
+            cancelled: Mutex::new(HashSet::new()),
+            paused: Mutex::new(HashSet::new()),
+            invisible: AtomicBool::new(false),
+            started_at: Instant::now(),
+            save_root: save_root.to_path_buf(),
+            my_id: "00".repeat(16),
+            shared_roots: Mutex::new(Vec::new()),
+            auto_accept_peers: Mutex::new(HashSet::new()),
+        })
+    }
+
+    fn sha(data: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        h.update(data);
+        hex::encode(h.finalize())
+    }
+
+    fn offer_one(name: &str, size: u64, sha256: &str) -> FileOffer {
+        FileOffer {
+            transfer_id: "ab".repeat(8),
+            files: vec![FileEntry {
+                rel_path: name.to_string(),
+                size,
+                sha256: sha256.to_string(),
+            }],
+            total_size: size,
+            sender_nick: "Peer".into(),
+        }
+    }
+
+    #[test]
+    fn probe_resume_offset_partial_overflow_and_complete_cases() {
+        let tmp = std::env::temp_dir().join(format!("lz-resume-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let inner = test_inner(&tmp);
+        let data = b"hello lanzone resume".repeat(10);
+        let checksum = sha(&data);
+        let offer = offer_one("a.bin", data.len() as u64, &checksum);
+
+        // 无残留 → 0
+        assert_eq!(probe_resume_offset(&inner, &offer, &None), 0);
+
+        let target = tmp.join("Peer").join("a.bin");
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+
+        // 部分残留 → 残留长度
+        std::fs::write(&target, &data[..data.len() / 2]).unwrap();
+        assert_eq!(probe_resume_offset(&inner, &offer, &None), (data.len() / 2) as u64);
+
+        // 超过全量的异常残留 → 0（从头覆盖）
+        let mut overflow = data.clone();
+        overflow.extend_from_slice(b"extra");
+        std::fs::write(&target, &overflow).unwrap();
+        assert_eq!(probe_resume_offset(&inner, &offer, &None), 0);
+
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[test]
+    fn probe_resume_offset_complete_hash_match_skips_and_mismatch_restarts() {
+        let tmp = std::env::temp_dir().join(format!("lz-resume2-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let inner = test_inner(&tmp);
+        let data = b"lanzone instant resume".repeat(8);
+        let checksum = sha(&data);
+        let offer = offer_one("b.bin", data.len() as u64, &checksum);
+        let target = tmp.join("Peer").join("b.bin");
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+
+        // 完整且哈希一致 → 全量偏移（秒传）
+        std::fs::write(&target, &data).unwrap();
+        assert_eq!(probe_resume_offset(&inner, &offer, &None), data.len() as u64);
+
+        // 同长度但内容不同 → 0（从头重传）
+        let bad: Vec<u8> = data.iter().map(|b| b ^ 0xff).collect();
+        std::fs::write(&target, &bad).unwrap();
+        assert_eq!(probe_resume_offset(&inner, &offer, &None), 0);
+
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[tokio::test]
+    async fn register_incoming_prefills_partial_and_completes_existing() {
+        let tmp = std::env::temp_dir().join(format!("lz-resume3-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let inner = test_inner(&tmp);
+        let (events_tx, _events_rx) = tokio::sync::mpsc::channel(16);
+        let data = b"register prefill".repeat(16);
+        let checksum = sha(&data);
+        let target = tmp.join("Peer").join("c.bin");
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+
+        // 残留 1/2 → 预填 written，返回偏移
+        std::fs::write(&target, &data[..data.len() / 2]).unwrap();
+        let offer = offer_one("c.bin", data.len() as u64, &checksum);
+        let offset = register_incoming(&inner, &events_tx, "peer-id", &offer, None).await;
+        assert_eq!(offset, (data.len() / 2) as u64);
+        {
+            let transfers = inner.transfers.lock().await;
+            let t = transfers.get(&offer.transfer_id).unwrap();
+            assert_eq!(t.files.get("c.bin").unwrap().written, (data.len() / 2) as u64);
+            assert!(t.saved_paths.is_empty());
+        }
+
+        // 已完整且哈希一致 → 直接记为已完成，返回全量偏移
+        std::fs::write(&target, &data).unwrap();
+        let offset2 = register_incoming(&inner, &events_tx, "peer-id", &offer, None).await;
+        assert_eq!(offset2, data.len() as u64);
+        {
+            let transfers = inner.transfers.lock().await;
+            let t = transfers.get(&offer.transfer_id).unwrap();
+            assert_eq!(t.saved_paths.len(), 1);
+            assert_eq!(t.files.get("c.bin").unwrap().written, data.len() as u64);
+        }
+
+        std::fs::remove_dir_all(&tmp).ok();
+    }
 }

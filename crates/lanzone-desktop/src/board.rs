@@ -314,6 +314,8 @@ pub struct OrbBoard {
     pub group_unread: usize,
     pub show_peer_editor: Option<String>,
     pub active_transfer: Option<(String, u64, u64)>,
+    /// 发送端已暂停的传输（本机视角）；再次点击恢复
+    pub paused_transfers: HashSet<String>,
     pub peer_note_input: Entity<TextInput>,
     pub peer_group_input: Entity<TextInput>,
 }
@@ -409,6 +411,7 @@ impl OrbBoard {
             group_unread: 0,
             show_peer_editor: None,
             active_transfer: None,
+            paused_transfers: HashSet::new(),
             peer_note_input,
             peer_group_input,
         }
@@ -1000,6 +1003,7 @@ impl OrbBoard {
             }
             UiEvent::TransferCompleted { transfer_id, saved_paths } => {
                 self.active_transfer = None;
+                self.paused_transfers.remove(&transfer_id);
                 if let Some(card) = self.incoming.iter().find(|c| c.transfer_id == transfer_id) {
                     self.notify(format!("已接收 {}", card.first_name), ToastTone::Success);
                 }
@@ -1011,6 +1015,7 @@ impl OrbBoard {
             }
             UiEvent::TransferFailed { transfer_id, reason } => {
                 self.active_transfer = None;
+                self.paused_transfers.remove(&transfer_id);
                 if let Some(card) = self.incoming.iter_mut().find(|c| c.transfer_id == transfer_id) {
                     card.status = format!("失败: {reason}");
                 }
@@ -3844,6 +3849,7 @@ impl OrbBoard {
 
     fn render_transfer_bar(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let (transfer_id, received, total) = self.active_transfer.clone()?;
+        let paused = self.paused_transfers.contains(&transfer_id);
         let p = theme::palette(self.settings.theme_mode != "light");
         let dark = self.settings.theme_mode != "light";
         let pct = if total > 0 { (received * 100 / total).min(100) } else { 0 };
@@ -3854,7 +3860,7 @@ impl OrbBoard {
                 .absolute()
                 .left(px(244.))
                 .bottom(px(44.))
-                .w(px(360.))
+                .w(px(420.))
                 .p_3()
                 .rounded_xl()
                 .bg(rgb(p.panel))
@@ -3868,23 +3874,59 @@ impl OrbBoard {
                 .child(
                     div().flex().flex_col().gap_0p5()
                         .child(div().text_xs().font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("📦 传输中 {pct}%")))
+                            .child(format!(
+                                "{} 传输{} {}%",
+                                if paused { "⏸" } else { "📦" },
+                                if paused { "已暂停" } else { "中" },
+                                pct
+                            )))
                         .child(div().text_xs().text_color(rgb(p.muted))
                             .child(format!("{received} / {total} 字节"))),
                 )
-                .child(theme::btn("transfer-cancel", "✕ 取消", theme::ButtonKind::Danger, dark, {
-                    let this = this.clone();
-                    move |_, cx| {
-                        let _ = this.update(cx, |b, cx| {
-                            let _ = b.cmd_tx.try_send(UiCommand::CancelTransfer {
-                                transfer_id: transfer_id.clone(),
-                            });
-                            b.active_transfer = None;
-                            b.notify("已取消传输", ToastTone::Warn);
-                            cx.notify();
-                        });
-                    }
-                })),
+                .child(
+                    div().flex().gap_2()
+                        .child(theme::btn(
+                            "transfer-pause",
+                            if paused { "▶ 继续" } else { "⏸ 暂停" },
+                            theme::ButtonKind::Secondary,
+                            dark,
+                            {
+                                let this = this.clone();
+                                let transfer_id = transfer_id.clone();
+                                move |_, cx| {
+                                    let _ = this.update(cx, |b, cx| {
+                                        if b.paused_transfers.remove(&transfer_id) {
+                                            let _ = b.cmd_tx.try_send(UiCommand::ResumeTransfer {
+                                                transfer_id: transfer_id.clone(),
+                                            });
+                                            b.notify("已恢复传输", ToastTone::Success);
+                                        } else {
+                                            b.paused_transfers.insert(transfer_id.clone());
+                                            let _ = b.cmd_tx.try_send(UiCommand::PauseTransfer {
+                                                transfer_id: transfer_id.clone(),
+                                            });
+                                            b.notify("已暂停传输", ToastTone::Warn);
+                                        }
+                                        cx.notify();
+                                    });
+                                }
+                            },
+                        ))
+                        .child(theme::btn("transfer-cancel", "✕ 取消", theme::ButtonKind::Danger, dark, {
+                            let this = this.clone();
+                            move |_, cx| {
+                                let _ = this.update(cx, |b, cx| {
+                                    let _ = b.cmd_tx.try_send(UiCommand::CancelTransfer {
+                                        transfer_id: transfer_id.clone(),
+                                    });
+                                    b.active_transfer = None;
+                                    b.paused_transfers.remove(&transfer_id);
+                                    b.notify("已取消传输", ToastTone::Warn);
+                                    cx.notify();
+                                });
+                            }
+                        })),
+                ),
         )
     }
 }

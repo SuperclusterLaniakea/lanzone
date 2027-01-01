@@ -475,6 +475,43 @@ fun LanZoneApp(rt: LanZoneRuntime, context: Context) {
             }
         }
 
+        // 传输进度 HUD：发送端可暂停/继续，两端均可取消；断点续传自动从偏移恢复
+        rt.transferHud.value?.let { hud ->
+            val pct = if (hud.total > 0L) ((hud.received * 100L) / hud.total).toInt().coerceIn(0, 100) else 0
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 132.dp, start = 24.dp, end = 24.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color(0xDD1B1F26))
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+            ) {
+                Column {
+                    Text(
+                        if (hud.paused) "⏸ 传输已暂停 $pct%" else "📦 传输中 $pct%",
+                        color = Color.White, fontSize = 12.sp,
+                    )
+                    Text(
+                        "${hud.received} / ${hud.total} 字节",
+                        color = Color(0xFF9AA3AF), fontSize = 11.sp,
+                    )
+                    Row {
+                        TextButton(onClick = {
+                            if (hud.paused) rt.resumeTransfer(hud.id) else rt.pauseTransfer(hud.id)
+                        }) {
+                            Text(if (hud.paused) "▶ 继续" else "⏸ 暂停", color = Color(0xFF12B7F5), fontSize = 12.sp)
+                        }
+                        TextButton(onClick = {
+                            rt.cancelTransfer(hud.id)
+                            rt.transferHud.value = null
+                        }) {
+                            Text("✕ 取消", color = Color(0xFFE5484D), fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+
         // 唯一模态槽：任意时刻最多一个 AlertDialog，杜绝窗口互相叠加
         when (val m = activeModal) {
             Modal.Version -> AlertDialog(

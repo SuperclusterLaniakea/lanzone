@@ -25,7 +25,7 @@ if not os.path.exists(EXE):
 TMP = tempfile.mkdtemp(prefix="lanzone-matrix-")
 ZONE = "matrix-zone-050"
 TOKEN = "matrix-token-050"
-BASE = ["--name", ZONE, "--token", TOKEN, "--port", "45798"]
+BASE = ["--name", ZONE, "--token", TOKEN, "--port", "50298"]
 SERVER_PROFILE = os.path.join(TMP, "server-profile")
 RECV = os.path.join(TMP, "recv")
 os.makedirs(RECV, exist_ok=True)
@@ -73,7 +73,7 @@ server = None
 try:
     server = subprocess.Popen(
         [EXE, "serve"] + BASE + [
-            "--transport-port", "45748",
+            "--transport-port", "50248",
             "--nickname", "MatrixHost",
             "--profile", SERVER_PROFILE,
             "--save-root", RECV,
@@ -95,7 +95,7 @@ try:
     with open(no_ext, "wb") as f:
         f.write(png_bytes(96, 64))
     sender = [EXE, "send-image"] + BASE + [
-        "--transport-port", "45752",
+        "--transport-port", "50252",
         "--nickname", "MatrixPhone", "--profile", os.path.join(TMP, "sender-1"), "--peer", host_id,
     ]
     r = subprocess.run(sender + ["--path", no_ext], capture_output=True, text=True, timeout=30)
@@ -125,7 +125,7 @@ try:
     assert os.path.getsize(big_bmp) > 3 * 1024 * 1024
     r = subprocess.run(
         [EXE, "send-image"] + BASE + [
-            "--transport-port", "45753",
+            "--transport-port", "50253",
             "--nickname", "MatrixPhone", "--profile", os.path.join(TMP, "sender-2"),
             "--peer", host_id, "--path", big_bmp,
         ], capture_output=True, text=True, timeout=45,
@@ -152,7 +152,7 @@ try:
     # 3) 文本消息
     r = subprocess.run(
         [EXE, "send-text"] + BASE + [
-            "--transport-port", "45754",
+            "--transport-port", "50254",
             "--nickname", "MatrixPhone", "--profile", os.path.join(TMP, "sender-3"),
             "--peer", host_id, "--text", "0.5.0 联调文本", "--wait", "12",
         ], capture_output=True, text=True, timeout=35,
@@ -180,7 +180,7 @@ try:
         f.write(png_bytes(80, 60))
     r = subprocess.run(
         [EXE, "send-image"] + BASE + [
-            "--transport-port", "45755",
+            "--transport-port", "50255",
             "--nickname", "MatrixPhone", "--profile", os.path.join(TMP, "sender-4"),
             "--peer", host_id, "--path", drag_png,
         ], capture_output=True, text=True, timeout=35,
@@ -224,9 +224,9 @@ try:
         print(f"[Zone 隔离 {label}] PASS (看到主机={seen})")
 
     # 4) Zone 名称 + Token 双重严格匹配
-    discover(ZONE, "wrong-token-050", 45798, 45755, "wrong-token", False)
-    discover("wrong-zone-050", TOKEN, 45798, 45756, "wrong-name", False)
-    discover(ZONE, TOKEN, 45798, 45757, "matched", True)
+    discover(ZONE, "wrong-token-050", 50298, 50255, "wrong-token", False)
+    discover("wrong-zone-050", TOKEN, 50298, 50256, "wrong-name", False)
+    discover(ZONE, TOKEN, 50298, 50257, "matched", True)
 
     print("FULL MATRIX E2E PASS")
 finally:

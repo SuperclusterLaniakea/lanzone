@@ -32,7 +32,7 @@ try:
     # 1. 访客二维码通道 + HTTP 上传
     guest_proc = subprocess.Popen(
         [EXE, "guest"] + COMMON + [
-            "--port", "45797", "--transport-port", "45746",
+            "--port", "50297", "--transport-port", "50246",
             "--nickname", "ZoneHost",
             "--profile", HOST_PROFILE,
             "--save-root", save_root,
@@ -91,7 +91,7 @@ try:
     # 2. 媒体库分类与索引
     r = subprocess.run(
         [EXE, "medialib"] + COMMON + [
-            "--port", "45797", "--transport-port", "45746",
+            "--port", "50297", "--transport-port", "50246",
             "--profile", HOST_PROFILE,
             "--save-root", save_root, "--category", "image",
         ],
@@ -105,7 +105,7 @@ try:
     # 3. 诊断报告、按天带宽与审计日志
     r = subprocess.run(
         [EXE, "diagnostics"] + COMMON + [
-            "--port", "45797", "--transport-port", "45746",
+            "--port", "50297", "--transport-port", "50246",
             "--profile", HOST_PROFILE,
             "--save-root", save_root,
         ],
@@ -120,7 +120,7 @@ try:
     # 4. 限速设置
     r = subprocess.run(
         [EXE, "rate-limit"] + COMMON + [
-            "--port", "45797", "--transport-port", "45746",
+            "--port", "50297", "--transport-port", "50246",
             "--profile", HOST_PROFILE,
             "--save-root", save_root, "--kbps", "512",
         ],
@@ -148,7 +148,7 @@ try:
 
     server = subprocess.Popen(
         [EXE, "serve"] + COMMON + [
-            "--port", "45798", "--transport-port", "45747",
+            "--port", "50298", "--transport-port", "50247",
             "--nickname", "UpgradeTarget",
             "--profile", os.path.join(tmp, "profile-b"),
             "--save-root", save_root,
@@ -165,7 +165,7 @@ try:
 
     r = subprocess.run(
         [EXE, "publish-upgrade"] + COMMON + [
-            "--port", "45798", "--transport-port", "45748",
+            "--port", "50298", "--transport-port", "50248",
             "--nickname", "UpgradePublisher",
             "--profile", os.path.join(tmp, "profile-a"),
             "--save-root", save_root,

@@ -55,6 +55,9 @@ data class SharedEntry(
     val category: String,
 )
 
+/** 传输进度 HUD 状态：paused 仅对本机为发送端的传输生效。 */
+data class TransferHud(val id: String, val received: Long, val total: Long, val paused: Boolean)
+
 /** 持有 UniFFI 客户端并把事件转换为 Compose 可观察状态。 */
 class LanZoneRuntime : LanZoneListener {
     companion object {
@@ -99,6 +102,8 @@ class LanZoneRuntime : LanZoneListener {
     val blacklist = mutableStateListOf<String>()
     val messages = mutableStateMapOf<String, MutableList<ChatMsg>>()
     val offers = mutableStateListOf<FileOfferInfo>()
+    /** 当前传输进度 HUD（发送端可暂停/恢复，两端均可取消） */
+    val transferHud = mutableStateOf<TransferHud?>(null)
     val incomingCall = mutableStateOf<CallInviteInfo?>(null)
     val activeCallPeer = mutableStateOf<String?>(null)
     val activeSessionId = mutableStateOf<String?>(null)
@@ -319,6 +324,23 @@ class LanZoneRuntime : LanZoneListener {
     fun decide(transferId: String, accept: Boolean, saveAs: String? = null) {
         client?.decide(transferId, accept, saveAs)
         offers.removeAll { it.transferId == transferId }
+    }
+
+    /** 暂停本机为发送端的传输（分片循环挂起，接收端保留已写入内容）。 */
+    fun pauseTransfer(transferId: String) {
+        transferHud.value = transferHud.value?.copy(paused = true)
+        client?.pauseTransfer(transferId)
+    }
+
+    /** 恢复已暂停的传输：从断点继续推送剩余分片。 */
+    fun resumeTransfer(transferId: String) {
+        transferHud.value = transferHud.value?.copy(paused = false)
+        client?.resumeTransfer(transferId)
+    }
+
+    /** 取消传输：通知对端并停止后续分片读写。 */
+    fun cancelTransfer(transferId: String) {
+        client?.cancelTransfer(transferId)
     }
 
     fun setReceiveMode(mode: ReceiveModeBridge) = client?.setReceiveMode(mode)
@@ -745,8 +767,11 @@ class LanZoneRuntime : LanZoneListener {
 
     override fun onTransferProgress(transferId: String, received: ULong, total: ULong) {
         if (onUi { onTransferProgress(transferId, received, total) }) return
-        val pct = if (total > 0UL) (received * 100UL / total).toInt() else 0
-        toast.value = "接收中 $pct%"
+        val prev = transferHud.value
+        transferHud.value = TransferHud(
+            transferId, received.toLong(), total.toLong(),
+            paused = prev?.id == transferId && prev.paused,
+        )
     }
 
     /** 文件传输方式收到的图片同样在对话框内联显示（兼容旧版发送方与超限图片）。 */
@@ -774,6 +799,7 @@ class LanZoneRuntime : LanZoneListener {
 
     override fun onTransferCompleted(transferId: String, savedPaths: List<String>) {
         if (onUi { onTransferCompleted(transferId, savedPaths) }) return
+        transferHud.value = null
         var targetPeer: String? = null
         for ((peer, list) in messages) {
             val idx = list.indexOfLast {
@@ -811,6 +837,7 @@ class LanZoneRuntime : LanZoneListener {
 
     override fun onTransferFailed(transferId: String, reason: String) {
         if (onUi { onTransferFailed(transferId, reason) }) return
+        transferHud.value = null
         toast.value = "传输失败: $reason"
     }
 

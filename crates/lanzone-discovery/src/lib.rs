@@ -786,9 +786,19 @@ mod tests {
     use lanzone_crypto::ZoneKey;
     use lanzone_proto::caps;
 
+    /// 申请一个内核分配的空闲 UDP 端口（绑定 :0 后立即释放）。
+    /// 规避固定测试端口落入 Hyper-V/WSL 等动态保留区间导致的环境性失败。
+    fn free_udp_port() -> u16 {
+        std::net::UdpSocket::bind(("127.0.0.1", 0))
+            .expect("绑定空闲端口失败")
+            .local_addr()
+            .expect("读取端口失败")
+            .port()
+    }
+
     #[tokio::test]
     async fn two_instances_same_token_discover_each_other() {
-        let port = 45791;
+        let port = free_udp_port();
         let key = ZoneKey::derive("test-zone", "token-123");
         let id_a = DeviceIdentity::generate("A");
         let id_b = DeviceIdentity::generate("B");
@@ -833,7 +843,7 @@ mod tests {
 
     #[tokio::test]
     async fn invisible_peer_sees_others_without_being_seen() {
-        let port = 45795;
+        let port = free_udp_port();
         let key = ZoneKey::derive("stealth-zone", "stealth-token");
         let id_stealth = DeviceIdentity::generate("Stealth");
         let id_visible = DeviceIdentity::generate("Visible");
@@ -885,7 +895,7 @@ mod tests {
 
     #[tokio::test]
     async fn different_token_cannot_discover() {
-        let port = 45792;
+        let port = free_udp_port();
         let id_a = DeviceIdentity::generate("A");
         let id_b = DeviceIdentity::generate("B");
         let (handle_a, mut rx_a) = start(DiscoveryConfig {
@@ -927,7 +937,7 @@ mod tests {
 
     #[tokio::test]
     async fn different_zone_name_cannot_discover() {
-        let port = 45793;
+        let port = free_udp_port();
         let id_a = DeviceIdentity::generate("A");
         let id_b = DeviceIdentity::generate("B");
         let (handle_a, mut rx_a) = start(DiscoveryConfig {

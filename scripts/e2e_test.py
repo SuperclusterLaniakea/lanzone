@@ -19,10 +19,10 @@ if not os.path.exists(EXE):
 COMMON = [
     "--name", "e2e-zone",
     "--token", "e2e-secret-token",
-    "--port", "45794",
+    "--port", "50294",
 ]
-SERVER_COMMON = COMMON + ["--transport-port", "45744"]
-CLIENT_COMMON = COMMON + ["--transport-port", "45745"]
+SERVER_COMMON = COMMON + ["--transport-port", "50244"]
+CLIENT_COMMON = COMMON + ["--transport-port", "50245"]
 
 tmp = tempfile.mkdtemp(prefix="lanzone-e2e-")
 profile_b = os.path.join(tmp, "profile-b")
