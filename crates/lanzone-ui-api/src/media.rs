@@ -45,6 +45,10 @@ pub struct MediaCoordinator {
     media_config: lanzone_media::MediaConfig,
     /// 已加入会议的对等节点：会议自带语音，其媒体事件不弹独立通话窗口。
     meeting_peers: HashSet<String>,
+    /// 上次向成员广播的当选中继：变化时才重发 RelayElected。
+    last_announced_relay: Option<String>,
+    /// 当前会议成员（含自己）。非空时拓扑与中继选举基于会议成员而非全体邻居。
+    meeting_members: Vec<String>,
 }
 
 impl MediaCoordinator {
@@ -67,6 +71,8 @@ impl MediaCoordinator {
             recorder: None,
             media_config: lanzone_media::MediaConfig::default(),
             meeting_peers: HashSet::new(),
+            last_announced_relay: None,
+            meeting_members: Vec::new(),
         }
     }
 
@@ -113,16 +119,78 @@ impl MediaCoordinator {
         self.participant_ids = ids;
     }
 
+    /// 设置当前会议成员（含自己）。中继选举与拓扑决策以此为基准，
+    /// 避免用全体邻居人数误判拓扑。
+    pub fn set_meeting_members(&mut self, ids: Vec<String>) {
+        self.meeting_members = ids;
+    }
+
+    /// 拓扑判定基准集合：在会议中用会议成员，否则退回全体邻居。
+    fn topology_base(&self) -> &[String] {
+        if self.meeting_members.len() >= 2 {
+            &self.meeting_members
+        } else {
+            &self.participant_ids
+        }
+    }
+
     pub fn topology(&self) -> Topology {
-        topology_for(self.participant_ids.len())
+        topology_for(self.topology_base().len())
     }
 
     pub fn relay(&self) -> Option<String> {
-        elect_relay(&self.participant_ids)
+        elect_relay(self.topology_base())
     }
 
     pub fn is_relay(&self) -> bool {
         self.relay().as_deref() == Some(self.my_id.as_str())
+    }
+
+    /// 中继星型拓扑下的媒体连接决策：
+    /// - Mesh（≤4 人）：全连接，任意两人直连；
+    /// - ElectedRelay（>4 人）：只有中继与全员直连，非中继成员之间不建立直连，
+    ///   其媒体经中继转发（见 `MediaSession` 的中继音频通道）。
+    pub fn should_connect_to(&self, peer: &str) -> bool {
+        if self.topology() == Topology::Mesh {
+            return true;
+        }
+        self.is_relay() || self.relay().as_deref() == Some(peer)
+    }
+
+    /// 成员集合变化后调用：当选中继与上次广播不一致时，向全体成员广播
+    /// `RelayElected`，保证所有客户端对中继的认知一致（确定性选举已保证结果相同）。
+    pub async fn maybe_announce_relay(&mut self, meeting_id: &str) {
+        let relay = match self.relay() {
+            Some(r) => r,
+            None => return,
+        };
+        if self.last_announced_relay.as_deref() == Some(relay.as_str()) {
+            return;
+        }
+        self.last_announced_relay = Some(relay.clone());
+        let peers: Vec<String> = self
+            .topology_base()
+            .iter()
+            .filter(|p| **p != self.my_id)
+            .cloned()
+            .collect();
+        for peer in peers {
+            self.signal(
+                &peer,
+                MediaSignal::RelayElected {
+                    session_id: meeting_id.to_string(),
+                    relay_node_id: relay.clone(),
+                },
+            )
+            .await;
+        }
+        let _ = self
+            .ui_tx
+            .send(UiEvent::RelayElected {
+                session_id: meeting_id.to_string(),
+                relay_node_id: relay,
+            })
+            .await;
     }
 
     fn bind_addr(&self) -> SocketAddr {
@@ -135,6 +203,11 @@ impl MediaCoordinator {
 
     /// 发起通话：仅发送邀请，待对方 CallAccept 后再创建 Offer。
     pub async fn invite(&mut self, peer: &str, video: bool, screen_share: bool) -> anyhow::Result<String> {
+        // 中继星型拓扑（>4 人）下，非中继成员之间不建立直连，媒体经中继转发。
+        if !self.should_connect_to(peer) {
+            tracing::info!("中继拓扑：跳过与 {peer} 的直连，其媒体将经中继转发");
+            return Ok(String::new());
+        }
         // 上次通话窗口被直接关闭（未按挂断）等异常可能留下会话状态；
         // 自愈清理后再发起，避免永久卡在「已有通话进行中」。
         if self.sessions.contains_key(peer)
@@ -407,6 +480,10 @@ impl MediaCoordinator {
     async fn spawn_session(&mut self, peer: &str, mut session: MediaSession) {
         let peer_key = peer.to_string();
         let session_id = session.session_id.clone();
+        // 当选中继：成员音频帧经本端上报转发给其他成员（星型拓扑的星心）
+        if self.is_relay() {
+            session.set_relay(true);
+        }
         let (cmd_tx, cmd_rx) = mpsc::channel(32);
         let evt_tx = self.event_tx.clone();
         if let Some(rec) = self.recorder.clone() {
@@ -430,6 +507,21 @@ impl MediaCoordinator {
         );
     }
 
+    /// 中继音频转发：把某成员的 Opus 帧发给会议内其他成员的会话
+    /// （0xA1 前缀标记，接收端会话本地播放，不再二次转发）。
+    /// 由事件循环在收到 `MediaEvent::RelayAudio` 时调用。
+    pub fn relay_audio(&self, from: &str, bytes: &[u8]) {
+        let mut frame = Vec::with_capacity(bytes.len() + 1);
+        frame.push(lanzone_media::RELAY_AUDIO_PREFIX);
+        frame.extend_from_slice(bytes);
+        for (peer, s) in &self.sessions {
+            if peer == from {
+                continue;
+            }
+            let _ = s.cmd_tx.try_send(frame.clone());
+        }
+    }
+
     /// 通过已建立的数据通道向对端发送白板等辅助数据。
     pub async fn send_to_peer(&self, peer: &str, signal: &MediaSignal) -> anyhow::Result<()> {
         let bytes = serde_json::to_vec(signal)?;
@@ -443,6 +535,127 @@ impl MediaCoordinator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 中继拓扑决策：≤4 人全连接；>4 人只有中继与全员直连，非中继之间不直连。
+    #[test]
+    fn relay_topology_connectivity_matrix() {
+        let mk = |id: &str, members: Vec<String>| {
+            let (event_tx, _e) = mpsc::channel::<MediaEvent>(8);
+            let (ui_tx, _u) = mpsc::channel::<UiEvent>(8);
+            let (sig_tx, _s) = mpsc::channel::<(String, MediaSignal)>(8);
+            let mut c = MediaCoordinator::new(id.into(), event_tx, ui_tx, sig_tx);
+            c.set_meeting_members(members);
+            c
+        };
+        let small: Vec<String> = ["a", "b", "c", "d"].iter().map(|s| s.to_string()).collect();
+        // Mesh：任意成员互相直连
+        let c = mk("b", small.clone());
+        assert_eq!(c.topology(), Topology::Mesh);
+        assert!(c.should_connect_to("a"));
+        assert!(c.should_connect_to("d"));
+
+        let big: Vec<String> = ["a", "b", "c", "d", "e"].iter().map(|s| s.to_string()).collect();
+        // 中继（字典序最小 a）与全员直连
+        let c = mk("a", big.clone());
+        assert_eq!(c.topology(), Topology::ElectedRelay);
+        assert!(c.is_relay());
+        assert!(c.should_connect_to("b") && c.should_connect_to("e"));
+        // 非中继成员：只直连中继
+        let c = mk("c", big.clone());
+        assert!(!c.is_relay());
+        assert!(c.should_connect_to("a"));
+        assert!(!c.should_connect_to("b"));
+        assert!(!c.should_connect_to("e"));
+        // 非会议成员（meeting_members 为空）退回 participant_ids 基准
+        let (event_tx, _e) = mpsc::channel::<MediaEvent>(8);
+        let (ui_tx, _u) = mpsc::channel::<UiEvent>(8);
+        let (sig_tx, _s) = mpsc::channel::<(String, MediaSignal)>(8);
+        let mut c = MediaCoordinator::new("me".into(), event_tx, ui_tx, sig_tx);
+        c.set_participants(vec!["me".into(), "p".into()]);
+        assert_eq!(c.topology(), Topology::Mesh);
+        assert!(c.should_connect_to("p"));
+    }
+
+    /// 成员超过阈值后，中继当选需向其他成员广播且只广播一次（变化时才重发）。
+    #[tokio::test]
+    async fn relay_election_announced_once_to_all_members() {
+        let (event_tx, _e) = mpsc::channel::<MediaEvent>(16);
+        let (ui_tx, mut ui_rx) = mpsc::channel::<UiEvent>(16);
+        let (sig_tx, mut sig_rx) = mpsc::channel::<(String, MediaSignal)>(16);
+        let mut c = MediaCoordinator::new("node-b".into(), event_tx, ui_tx, sig_tx);
+        let members: Vec<String> = ["node-a", "node-b", "node-c", "node-d", "node-e"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        c.set_meeting_members(members.clone());
+
+        c.maybe_announce_relay("m1").await;
+        // 4 个远端成员各收到一条 RelayElected，当选者为字典序最小的 node-a
+        let mut notified = Vec::new();
+        while let Ok((peer, sig)) = sig_rx.try_recv() {
+            notified.push(peer);
+            assert!(matches!(&sig, MediaSignal::RelayElected { relay_node_id, .. } if relay_node_id == "node-a"));
+        }
+        notified.sort();
+        assert_eq!(notified, vec!["node-a", "node-c", "node-d", "node-e"]);
+        assert!(matches!(ui_rx.try_recv(), Ok(UiEvent::RelayElected { relay_node_id, .. }) if relay_node_id == "node-a"));
+
+        // 成员集合未变化：不重复广播
+        c.maybe_announce_relay("m1").await;
+        assert!(sig_rx.try_recv().is_err());
+
+        // 成员退出后中继不变（node-a 仍在）：同样不重发
+        let smaller: Vec<String> = members.iter().filter(|p| *p != "node-e").cloned().collect();
+        c.set_meeting_members(smaller.clone());
+        c.maybe_announce_relay("m1").await;
+        assert!(sig_rx.try_recv().is_err());
+
+        // 中继退出：改选 node-b（本机）并重新广播
+        let without_a: Vec<String> = smaller.into_iter().filter(|p| p != "node-a").collect();
+        c.set_meeting_members(without_a);
+        c.maybe_announce_relay("m1").await;
+        let mut re_elected = Vec::new();
+        while let Ok((_, sig)) = sig_rx.try_recv() {
+            assert!(matches!(&sig, MediaSignal::RelayElected { relay_node_id, .. } if relay_node_id == "node-b"));
+            re_elected.push(());
+        }
+        assert_eq!(re_elected.len(), 2);
+    }
+
+    /// 中继音频转发：源成员帧发往其他所有会话并带 0xA1 前缀，源本身不收。
+    #[test]
+    fn relay_audio_forwards_to_other_sessions_only() {
+        let (event_tx, _e) = mpsc::channel::<MediaEvent>(8);
+        let (ui_tx, _u) = mpsc::channel::<UiEvent>(8);
+        let (sig_tx, _s) = mpsc::channel::<(String, MediaSignal)>(8);
+        let mut c = MediaCoordinator::new("node-a".into(), event_tx, ui_tx, sig_tx);
+        let mut mk_active = |id: &str| {
+            let (tx, mut rx) = mpsc::channel::<Vec<u8>>(8);
+            c.sessions.insert(
+                id.to_string(),
+                ActiveSession {
+                    session_id: format!("s-{id}"),
+                    cmd_tx: tx,
+                    peer_id: id.to_string(),
+                    audio_muted: false,
+                    video_muted: false,
+                    hand_raised: false,
+                },
+            );
+            rx
+        };
+        let mut rx_b = mk_active("node-b");
+        let mut rx_c = mk_active("node-c");
+        let mut rx_d = mk_active("node-d");
+
+        c.relay_audio("node-b", &[1, 2, 3]);
+        let got = rx_c.try_recv().unwrap();
+        assert_eq!(got[0], lanzone_media::RELAY_AUDIO_PREFIX);
+        assert_eq!(&got[1..], &[1, 2, 3]);
+        let _ = rx_d.try_recv().unwrap();
+        // 源成员不收到自己的帧
+        assert!(rx_b.try_recv().is_err());
+    }
 
     #[tokio::test]
     async fn reject_clears_incoming_and_next_invite_prompts_again() {

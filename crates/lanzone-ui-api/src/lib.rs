@@ -1027,6 +1027,8 @@ pub fn start_controller(mut settings: AppSettings) -> (mpsc::Sender<UiCommand>, 
                                     runtime.members = members.clone();
                                     runtime.screen_sharer = screen_sharer.clone();
                                     runtime.active_speaker = active_speaker.clone();
+                                    coord.set_meeting_members(runtime.members.clone());
+                                    coord.maybe_announce_relay(meeting_id).await;
                                 }
                                 lanzone_media::MediaSignal::MeetingJoin { meeting_id, peer } => {
                                     if let Some(m) = meetings.get_mut(meeting_id) {
@@ -1036,8 +1038,13 @@ pub fn start_controller(mut settings: AppSettings) -> (mpsc::Sender<UiCommand>, 
                                         // 对方同意加入后才建立加密媒体会话，避免未同意就弹来电
                                         if m.joined {
                                             coord.set_meeting_peers(m.members.iter().cloned());
-                                            let _ = coord.invite(peer, m.video, false).await;
+                                            // 中继拓扑（>4 人）：只有中继与新成员握手，非中继成员不直连
+                                            if coord.should_connect_to(peer) {
+                                                let _ = coord.invite(peer, m.video, false).await;
+                                            }
                                         }
+                                        coord.set_meeting_members(m.members.clone());
+                                        coord.maybe_announce_relay(meeting_id).await;
                                         if m.host == node_id {
                                             state_broadcast = Some(m.signal());
                                         }
@@ -1046,6 +1053,8 @@ pub fn start_controller(mut settings: AppSettings) -> (mpsc::Sender<UiCommand>, 
                                 lanzone_media::MediaSignal::MeetingDecline { meeting_id, peer, .. } => {
                                     if let Some(m) = meetings.get_mut(meeting_id) {
                                         m.members.retain(|x| x != peer);
+                                        coord.set_meeting_members(m.members.clone());
+                                        coord.maybe_announce_relay(meeting_id).await;
                                         if m.host == node_id {
                                             state_broadcast = Some(m.signal());
                                         }
@@ -1057,6 +1066,8 @@ pub fn start_controller(mut settings: AppSettings) -> (mpsc::Sender<UiCommand>, 
                                         if m.screen_sharer.as_deref() == Some(peer.as_str()) {
                                             m.screen_sharer = None;
                                         }
+                                        coord.set_meeting_members(m.members.clone());
+                                        coord.maybe_announce_relay(meeting_id).await;
                                         if m.host == node_id {
                                             state_broadcast = Some(m.signal());
                                         }
@@ -1175,6 +1186,12 @@ pub fn start_controller(mut settings: AppSettings) -> (mpsc::Sender<UiCommand>, 
                             Some(UiEvent::AudioNotice(text.clone())),
                         _ => None,
                     };
+                    // 当选中继：把成员音频帧转发给会议内其他成员的会话
+                    if let lanzone_media::MediaEvent::RelayAudio { from, bytes } = &mev {
+                        if let Some(coord) = coordinator.as_ref() {
+                            coord.relay_audio(from, bytes);
+                        }
+                    }
                     if let Some(n) = notice {
                         let _ = evt_tx.send(n).await;
                     }
@@ -1820,6 +1837,8 @@ pub fn start_controller(mut settings: AppSettings) -> (mpsc::Sender<UiCommand>, 
                                 &sig_tx, &media_config, &recorder, &participants,
                             );
                             coord.set_meeting_peers(all.iter().cloned());
+                            coord.set_meeting_members(all.clone());
+                            coord.maybe_announce_relay(&meeting_id).await;
                             let _ = evt_tx.send(state_evt).await;
                         }
                         UiCommand::DeclineMeeting { meeting_id, reason } => {
@@ -1869,8 +1888,10 @@ pub fn start_controller(mut settings: AppSettings) -> (mpsc::Sender<UiCommand>, 
                                     &sig_tx, &media_config, &recorder, &participants,
                                 );
                                 coord.set_meeting_peers(members.iter().cloned());
+                                coord.set_meeting_members(members.clone());
                                 for p in &members {
-                                    if p != &node_id {
+                                    // 中继拓扑（>4 人）：非中继成员只与中继直连
+                                    if p != &node_id && coord.should_connect_to(p) {
                                         let _ = coord.invite(p, video, false).await;
                                     }
                                 }
@@ -1880,6 +1901,7 @@ pub fn start_controller(mut settings: AppSettings) -> (mpsc::Sender<UiCommand>, 
                             if let Some(m) = meetings.remove(&meeting_id) {
                                 if let Some(coord) = coordinator.as_mut() {
                                     coord.set_meeting_peers(Vec::<String>::new());
+                                    coord.set_meeting_members(Vec::new());
                                     for p in &m.members {
                                         let _ = coord.end_call(p, "").await;
                                     }

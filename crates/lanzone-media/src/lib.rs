@@ -231,8 +231,15 @@ pub enum MediaEvent {
     Disconnected { peer_id: String, session_id: String },
     /// 音频设备状态：Ready 或降级说明，UI 必须显示以便用户知晓。
     AudioStatus(String),
+    /// 中继音频帧：当选中继收到某成员的 Opus 帧后上报，
+    /// 由协调器以 `RELAY_AUDIO_PREFIX` 前缀转发给其他成员的会话。
+    RelayAudio { from: String, bytes: Vec<u8> },
     Error(String),
 }
+
+/// DataChannel / 命令通道上中继音频帧的前缀标记：`[0xA1, Opus 帧...]`。
+/// 其余不带此前缀的载荷仍按控制 JSON（白板等）处理。
+pub const RELAY_AUDIO_PREFIX: u8 = 0xA1;
 
 /// 单个 WebRTC 对等会话：持有 Rtc 状态机与 UDP socket，由 `run` 驱动。
 pub struct MediaSession {
@@ -252,6 +259,8 @@ pub struct MediaSession {
     audio_pt: Option<Pt>,
     rtp_time: u64,
     recorder: Option<RecordingSink>,
+    /// 当选中继模式：收到的音频帧上报 RelayAudio，由协调器转发给其他成员。
+    relay: bool,
 }
 
 fn start_audio(config: &MediaConfig) -> (
@@ -317,6 +326,7 @@ impl MediaSession {
             audio_pt,
             rtp_time: 0,
             recorder: None,
+            relay: false,
         };
         let sdp = offer.to_sdp_string();
         Ok((session, sdp))
@@ -353,6 +363,7 @@ impl MediaSession {
                 audio_pt,
                 rtp_time: 0,
                 recorder: None,
+                relay: false,
             },
             answer.to_sdp_string(),
         ))
@@ -361,6 +372,12 @@ impl MediaSession {
     /// 绑定本地会议录制汇；开始录制后收到的 Opus 包会写入 Ogg Opus 文件。
     pub fn set_recorder(&mut self, recorder: RecordingSink) {
         self.recorder = Some(recorder);
+    }
+
+    /// 开启中继模式：本端是会议当选中继，收到的成员音频帧额外上报 RelayAudio
+    /// 供协调器转发给其他成员（本端照常播放，不受影响）。
+    pub fn set_relay(&mut self, on: bool) {
+        self.relay = on;
     }
 
     pub fn accept_answer(&mut self, answer_sdp: &str) -> Result<(), MediaError> {
@@ -427,7 +444,15 @@ impl MediaSession {
                             self.rtc.handle_input(Input::Timeout(Instant::now()))?;
                         }
                         Some(data) = cmds.recv() => {
-                            let _ = self.send_data(&data);
+                            // 中继转发来的远端音频（0xA1 前缀）直接本地播放；
+                            // 其余载荷仍走 DataChannel 发给对方（白板等控制消息）。
+                            if data.first() == Some(&RELAY_AUDIO_PREFIX) {
+                                if let Some(tx) = self.speaker_tx.as_ref() {
+                                    let _ = tx.try_send(data[1..].to_vec());
+                                }
+                            } else {
+                                let _ = self.send_data(&data);
+                            }
                         }
                         Some(packet) = async {
                             match mic_rx.as_mut() {
@@ -507,6 +532,15 @@ impl MediaSession {
                             }
                             if let Some(tx) = self.speaker_tx.as_ref() {
                                 let _ = tx.try_send(data.data.to_vec());
+                            }
+                            // 中继模式：把成员音频帧上报协调器，转发给会议其他成员
+                            if self.relay {
+                                let _ = events
+                                    .send(MediaEvent::RelayAudio {
+                                        from: self.peer_id.clone(),
+                                        bytes: data.data.to_vec(),
+                                    })
+                                    .await;
                             }
                         }
                     }
