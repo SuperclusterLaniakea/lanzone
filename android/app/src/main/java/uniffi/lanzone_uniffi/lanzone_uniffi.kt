@@ -978,6 +978,14 @@ internal open class UniffiVTableCallbackInterfaceLanZoneListener(
 
 
 
+
+
+
+
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -999,7 +1007,11 @@ fun uniffi_lanzone_uniffi_checksum_func_version_notes(
 ): Short
 fun uniffi_lanzone_uniffi_checksum_method_lanzoneclient_accept_call(
 ): Short
+fun uniffi_lanzone_uniffi_checksum_method_lanzoneclient_add_manual_peer(
+): Short
 fun uniffi_lanzone_uniffi_checksum_method_lanzoneclient_block_peer(
+): Short
+fun uniffi_lanzone_uniffi_checksum_method_lanzoneclient_cancel_transfer(
 ): Short
 fun uniffi_lanzone_uniffi_checksum_method_lanzoneclient_create_meeting(
 ): Short
@@ -1027,6 +1039,8 @@ fun uniffi_lanzone_uniffi_checksum_method_lanzoneclient_meeting_set_speaker(
 ): Short
 fun uniffi_lanzone_uniffi_checksum_method_lanzoneclient_open_media(
 ): Short
+fun uniffi_lanzone_uniffi_checksum_method_lanzoneclient_pause_transfer(
+): Short
 fun uniffi_lanzone_uniffi_checksum_method_lanzoneclient_publish_upgrade(
 ): Short
 fun uniffi_lanzone_uniffi_checksum_method_lanzoneclient_reject_call(
@@ -1036,6 +1050,8 @@ fun uniffi_lanzone_uniffi_checksum_method_lanzoneclient_request_diagnostics(
 fun uniffi_lanzone_uniffi_checksum_method_lanzoneclient_request_file(
 ): Short
 fun uniffi_lanzone_uniffi_checksum_method_lanzoneclient_rescan_media(
+): Short
+fun uniffi_lanzone_uniffi_checksum_method_lanzoneclient_resume_transfer(
 ): Short
 fun uniffi_lanzone_uniffi_checksum_method_lanzoneclient_send_group_chat(
 ): Short
@@ -1173,7 +1189,11 @@ fun uniffi_lanzone_uniffi_fn_constructor_lanzoneclient_start(`zoneName`: RustBuf
 ): Pointer
 fun uniffi_lanzone_uniffi_fn_method_lanzoneclient_accept_call(`ptr`: Pointer,`peer`: RustBuffer.ByValue,`sessionId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
+fun uniffi_lanzone_uniffi_fn_method_lanzoneclient_add_manual_peer(`ptr`: Pointer,`addr`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
 fun uniffi_lanzone_uniffi_fn_method_lanzoneclient_block_peer(`ptr`: Pointer,`nodeId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_lanzone_uniffi_fn_method_lanzoneclient_cancel_transfer(`ptr`: Pointer,`transferId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_lanzone_uniffi_fn_method_lanzoneclient_create_meeting(`ptr`: Pointer,`title`: RustBuffer.ByValue,`members`: RustBuffer.ByValue,`video`: Byte,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
@@ -1201,6 +1221,8 @@ fun uniffi_lanzone_uniffi_fn_method_lanzoneclient_meeting_set_speaker(`ptr`: Poi
 ): Unit
 fun uniffi_lanzone_uniffi_fn_method_lanzoneclient_open_media(`ptr`: Pointer,`path`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
+fun uniffi_lanzone_uniffi_fn_method_lanzoneclient_pause_transfer(`ptr`: Pointer,`transferId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
 fun uniffi_lanzone_uniffi_fn_method_lanzoneclient_publish_upgrade(`ptr`: Pointer,`peer`: RustBuffer.ByValue,`manifestPath`: RustBuffer.ByValue,`packagePath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_lanzone_uniffi_fn_method_lanzoneclient_reject_call(`ptr`: Pointer,`peer`: RustBuffer.ByValue,`sessionId`: RustBuffer.ByValue,`reason`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1210,6 +1232,8 @@ fun uniffi_lanzone_uniffi_fn_method_lanzoneclient_request_diagnostics(`ptr`: Poi
 fun uniffi_lanzone_uniffi_fn_method_lanzoneclient_request_file(`ptr`: Pointer,`peer`: RustBuffer.ByValue,`path`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_lanzone_uniffi_fn_method_lanzoneclient_rescan_media(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_lanzone_uniffi_fn_method_lanzoneclient_resume_transfer(`ptr`: Pointer,`transferId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_lanzone_uniffi_fn_method_lanzoneclient_send_group_chat(`ptr`: Pointer,`groupId`: RustBuffer.ByValue,`groupName`: RustBuffer.ByValue,`members`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
@@ -1432,7 +1456,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_lanzone_uniffi_checksum_method_lanzoneclient_accept_call() != 41852.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_lanzone_uniffi_checksum_method_lanzoneclient_add_manual_peer() != 19474.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_lanzone_uniffi_checksum_method_lanzoneclient_block_peer() != 38974.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_lanzone_uniffi_checksum_method_lanzoneclient_cancel_transfer() != 61000.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_lanzone_uniffi_checksum_method_lanzoneclient_create_meeting() != 41952.toShort()) {
@@ -1474,6 +1504,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_lanzone_uniffi_checksum_method_lanzoneclient_open_media() != 10736.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_lanzone_uniffi_checksum_method_lanzoneclient_pause_transfer() != 54459.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_lanzone_uniffi_checksum_method_lanzoneclient_publish_upgrade() != 63034.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1487,6 +1520,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_lanzone_uniffi_checksum_method_lanzoneclient_rescan_media() != 38952.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_lanzone_uniffi_checksum_method_lanzoneclient_resume_transfer() != 57453.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_lanzone_uniffi_checksum_method_lanzoneclient_send_group_chat() != 9228.toShort()) {
@@ -2033,9 +2069,19 @@ public interface LanZoneClientInterface {
     fun `acceptCall`(`peer`: kotlin.String, `sessionId`: kotlin.String)
     
     /**
+     * 手动添加邻居（IP 或 IP:发现端口）；广播被禁时的兜底发现
+     */
+    fun `addManualPeer`(`addr`: kotlin.String)
+    
+    /**
      * 拉黑对等节点：其消息、文件、语音、视频与会议邀请全部静默，并终止当前会话。
      */
     fun `blockPeer`(`nodeId`: kotlin.String)
+    
+    /**
+     * 取消传输：通知对端并停止后续分片读写
+     */
+    fun `cancelTransfer`(`transferId`: kotlin.String)
     
     fun `createMeeting`(`title`: kotlin.String, `members`: List<kotlin.String>, `video`: kotlin.Boolean)
     
@@ -2066,6 +2112,11 @@ public interface LanZoneClientInterface {
     
     fun `openMedia`(`path`: kotlin.String)
     
+    /**
+     * 暂停发送端传输：分片循环挂起，接收端保留已写入内容
+     */
+    fun `pauseTransfer`(`transferId`: kotlin.String)
+    
     fun `publishUpgrade`(`peer`: kotlin.String, `manifestPath`: kotlin.String, `packagePath`: kotlin.String)
     
     fun `rejectCall`(`peer`: kotlin.String, `sessionId`: kotlin.String, `reason`: kotlin.String)
@@ -2078,6 +2129,11 @@ public interface LanZoneClientInterface {
     fun `requestFile`(`peer`: kotlin.String, `path`: kotlin.String)
     
     fun `rescanMedia`()
+    
+    /**
+     * 恢复已暂停的传输：从断点继续推送剩余分片
+     */
+    fun `resumeTransfer`(`transferId`: kotlin.String)
     
     /**
      * 指定成员群聊（非广播）
@@ -2223,6 +2279,20 @@ open class LanZoneClient: Disposable, AutoCloseable, LanZoneClientInterface
 
     
     /**
+     * 手动添加邻居（IP 或 IP:发现端口）；广播被禁时的兜底发现
+     */override fun `addManualPeer`(`addr`: kotlin.String)
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_lanzone_uniffi_fn_method_lanzoneclient_add_manual_peer(
+        it, FfiConverterString.lower(`addr`),_status)
+}
+    }
+    
+    
+
+    
+    /**
      * 拉黑对等节点：其消息、文件、语音、视频与会议邀请全部静默，并终止当前会话。
      */override fun `blockPeer`(`nodeId`: kotlin.String)
         = 
@@ -2230,6 +2300,20 @@ open class LanZoneClient: Disposable, AutoCloseable, LanZoneClientInterface
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_lanzone_uniffi_fn_method_lanzoneclient_block_peer(
         it, FfiConverterString.lower(`nodeId`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * 取消传输：通知对端并停止后续分片读写
+     */override fun `cancelTransfer`(`transferId`: kotlin.String)
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_lanzone_uniffi_fn_method_lanzoneclient_cancel_transfer(
+        it, FfiConverterString.lower(`transferId`),_status)
 }
     }
     
@@ -2381,6 +2465,20 @@ open class LanZoneClient: Disposable, AutoCloseable, LanZoneClientInterface
     
     
 
+    
+    /**
+     * 暂停发送端传输：分片循环挂起，接收端保留已写入内容
+     */override fun `pauseTransfer`(`transferId`: kotlin.String)
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_lanzone_uniffi_fn_method_lanzoneclient_pause_transfer(
+        it, FfiConverterString.lower(`transferId`),_status)
+}
+    }
+    
+    
+
     override fun `publishUpgrade`(`peer`: kotlin.String, `manifestPath`: kotlin.String, `packagePath`: kotlin.String)
         = 
     callWithPointer {
@@ -2434,6 +2532,20 @@ open class LanZoneClient: Disposable, AutoCloseable, LanZoneClientInterface
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_lanzone_uniffi_fn_method_lanzoneclient_rescan_media(
         it, _status)
+}
+    }
+    
+    
+
+    
+    /**
+     * 恢复已暂停的传输：从断点继续推送剩余分片
+     */override fun `resumeTransfer`(`transferId`: kotlin.String)
+        = 
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_lanzone_uniffi_fn_method_lanzoneclient_resume_transfer(
+        it, FfiConverterString.lower(`transferId`),_status)
 }
     }
     
