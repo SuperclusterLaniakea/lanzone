@@ -45,3 +45,6 @@ Thumbs.db
 *.zip
 *.tar.gz
 *.7z
+
+# installer staging
+packaging/stage/
