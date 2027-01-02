@@ -200,6 +200,11 @@ enum Commands {
         #[arg(long, default_value_t = 20)]
         wait: u64,
     },
+    /// 聊天记录备份/恢复（JSONL）
+    Chat {
+        #[command(subcommand)]
+        command: BackupCommands,
+    },
     /// 手动添加邻居：向指定地址单播 HELLO 并等待 Zone 认证（广播被禁时的兜底）
     AddPeer {
         #[command(flatten)]
@@ -251,6 +256,7 @@ async fn main() -> Result<()> {
         Commands::Discover { common, once } => discover_only(common, once).await,
         Commands::Serve { common, once, share } => serve(common, once, share).await,
         Commands::AddPeer { common, addr, wait } => add_peer(common, &addr, wait).await,
+        Commands::Chat { command } => chat_backup(command),
         Commands::SendText {
             common,
             peer,
@@ -1120,6 +1126,135 @@ async fn add_peer(common: CommonArgs, addr: &str, wait: u64) -> Result<()> {
                 "Error: 等待超时：未能在 {wait}s 内完成 Zone 认证（检查地址、发现端口与 Zone Token 是否一致）"
             );
             std::process::exit(1);
+        }
+    }
+}
+
+// ---- P3-2 聊天记录备份/恢复 ----
+
+#[derive(Subcommand)]
+#[derive(Debug)]
+enum BackupCommands {
+    /// 导出聊天记录为 JSONL（每行一条，含 id/peer/direction/body/ts）
+    Export {
+        #[command(flatten)]
+        common: CommonArgs,
+        /// 聊天库路径（默认 <profile>/history.sqlite）
+        #[arg(long)]
+        db: Option<PathBuf>,
+        /// 聊天库口令（默认 LanZone）
+        #[arg(long)]
+        password: Option<String>,
+        /// 导出文件（JSONL）
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// 从 JSONL 导入聊天记录（按 id 去重，已存在跳过）
+    Import {
+        #[command(flatten)]
+        common: CommonArgs,
+        #[arg(long)]
+        db: Option<PathBuf>,
+        #[arg(long)]
+        password: Option<String>,
+        #[arg(long)]
+        input: PathBuf,
+    },
+}
+
+fn resolve_chat_db(common: &CommonArgs, db: &Option<PathBuf>) -> PathBuf {
+    db.clone().unwrap_or_else(|| {
+        let profile = common
+            .profile
+            .clone()
+            .unwrap_or_else(|| default_profile_dir(common.port));
+        profile.join("history.sqlite")
+    })
+}
+
+fn resolve_chat_password(password: &Option<String>) -> String {
+    password
+        .clone()
+        .unwrap_or_else(|| lanzone_core::secret::DEFAULT_DB_PASSWORD.to_string())
+}
+
+fn chat_backup(command: BackupCommands) -> Result<()> {
+    match command {
+        BackupCommands::Export {
+            common,
+            db,
+            password,
+            out,
+        } => {
+            let store = lanzone_core::history::HistoryStore::open(
+                &resolve_chat_db(&common, &db),
+                &resolve_chat_password(&password),
+            )
+            .map_err(|e| anyhow::anyhow!("打开聊天库失败: {e}"))?;
+            let records = store
+                .export_all()
+                .map_err(|e| anyhow::anyhow!("读取聊天记录失败: {e}"))?;
+            if let Some(parent) = out.parent() {
+                std::fs::create_dir_all(parent).ok();
+            }
+            let mut w = std::io::BufWriter::new(std::fs::File::create(&out)?);
+            use std::io::Write as _;
+            for r in &records {
+                writeln!(
+                    w,
+                    "{}",
+                    serde_json::json!({
+                        "id": r.id,
+                        "peer_id": r.peer_id,
+                        "direction": r.direction,
+                        "body": r.body,
+                        "ts": r.ts,
+                    })
+                )?;
+            }
+            w.flush()?;
+            println!("已导出 {} 条记录到 {}", records.len(), out.display());
+            Ok(())
+        }
+        BackupCommands::Import {
+            common,
+            db,
+            password,
+            input,
+        } => {
+            let store = lanzone_core::history::HistoryStore::open(
+                &resolve_chat_db(&common, &db),
+                &resolve_chat_password(&password),
+            )
+            .map_err(|e| anyhow::anyhow!("打开聊天库失败: {e}"))?;
+            let file = std::fs::File::open(&input)?;
+            let reader = std::io::BufReader::new(file);
+            let mut records = Vec::new();
+            for (lineno, line) in reader.lines().enumerate() {
+                let line = line?;
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let v: serde_json::Value = serde_json::from_str(&line)
+                    .map_err(|e| anyhow::anyhow!("第 {} 行解析失败: {e}", lineno + 1))?;
+                records.push(lanzone_core::history::HistoryRecord {
+                    id: v["id"].as_str().unwrap_or_default().to_string(),
+                    peer_id: v["peer_id"].as_str().unwrap_or_default().to_string(),
+                    direction: v["direction"].as_str().unwrap_or_default().to_string(),
+                    body: v["body"].as_str().unwrap_or_default().to_string(),
+                    ts: v["ts"].as_i64().unwrap_or(0),
+                });
+            }
+            let inserted = store
+                .import_records(&records)
+                .map_err(|e| anyhow::anyhow!("导入失败: {e}"))?;
+            println!(
+                "导入完成：共 {} 条，新增 {} 条，跳过已存在 {} 条",
+                records.len(),
+                inserted,
+                records.len() - inserted
+            );
+            Ok(())
         }
     }
 }

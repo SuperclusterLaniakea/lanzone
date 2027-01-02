@@ -94,6 +94,70 @@ impl HistoryStore {
         rows.collect()
     }
 
+    /// 导出全部聊天记录（备份用），按时间升序。
+    pub fn export_all(&self) -> rusqlite::Result<Vec<HistoryRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, peer_id, direction, body, ts FROM messages ORDER BY ts ASC, id ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let raw: String = row.get(3)?;
+            let body = secret::decrypt_text(&self.password.lock().unwrap(), &raw)
+                .map_err(|e| {
+                    rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        e,
+                    )))
+                })?;
+            Ok(HistoryRecord {
+                id: row.get(0)?,
+                peer_id: row.get(1)?,
+                direction: row.get(2)?,
+                body,
+                ts: row.get(4)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// 批量导入聊天记录（恢复备份），按 id 去重；返回新增条数。
+    /// 导入的明文会以当前口令重新加密落盘，因此备份文件跨口令可用。
+    pub fn import_records(&self, records: &[HistoryRecord]) -> rusqlite::Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        let inserted = std::cell::Cell::new(0usize);
+        conn.execute_batch("BEGIN IMMEDIATE")?;
+        let result = (|| -> rusqlite::Result<()> {
+            let mut stmt = conn.prepare(
+                "INSERT OR IGNORE INTO messages (id, peer_id, direction, body, ts) VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for r in records {
+                let enc = secret::encrypt_text(&self.password.lock().unwrap(), &r.body);
+                let params: [&dyn rusqlite::ToSql; 5] = [
+                    &r.id,
+                    &r.peer_id,
+                    &r.direction,
+                    &enc,
+                    &r.ts,
+                ];
+                let n = stmt.execute(params.as_slice())?;
+                if n > 0 {
+                    inserted.set(inserted.get() + 1);
+                }
+            }
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                conn.execute_batch("COMMIT")?;
+                Ok(inserted.get())
+            }
+            Err(e) => {
+                let _ = conn.execute_batch("ROLLBACK");
+                Err(e)
+            }
+        }
+    }
+
     /// 迁移口令：用当前口令解密全部消息体，再以新口令重加密写回（事务内完成）。
     /// 用于「首次启动强制修改默认口令」：旧密文全部转换，避免改口令后历史不可读。
     pub fn rekey(&self, new_password: &str) -> rusqlite::Result<usize> {
@@ -203,6 +267,47 @@ mod tests {
         let old = HistoryStore::open(&path, DEFAULT_DB_PASSWORD).unwrap();
         assert!(old.recent("peer-A", 10).is_err());
         drop(old);
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn export_import_roundtrip_dedups_by_id() {
+        let dir = std::env::temp_dir().join(format!(
+            "lanzone-backup-test-{}",
+            lanzone_crypto::random_bytes::<4>()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        ));
+        let path = dir.join("history.sqlite");
+        let store = HistoryStore::open(&path, DEFAULT_DB_PASSWORD).unwrap();
+        for i in 0..3 {
+            store
+                .append(&HistoryRecord {
+                    id: format!("m{i}"),
+                    peer_id: "peer-B".into(),
+                    direction: "out".into(),
+                    body: format!(r#"{{"Text":{{"text":"backup-{i}"}}}}"#),
+                    ts: 1_700_000_100 + i,
+                })
+                .unwrap();
+        }
+        // 导出为明文 JSONL 结构验证
+        let all = store.export_all().unwrap();
+        assert_eq!(all.len(), 3);
+        assert!(all.iter().all(|r| r.body.contains("backup-")));
+        // 导入到另一个库（不同口令），按 id 去重
+        let other = HistoryStore::open(&dir.join("restored.sqlite"), "restored-pass").unwrap();
+        let n1 = other.import_records(&all).unwrap();
+        assert_eq!(n1, 3);
+        let n2 = other.import_records(&all).unwrap();
+        assert_eq!(n2, 0, "重复导入应全部去重");
+        let restored = other.recent("peer-B", 10).unwrap();
+        assert_eq!(restored.len(), 3);
+        assert!(restored.iter().any(|r| r.body.contains("backup-1")));
+        drop(restored);
+        drop(other);
         drop(store);
         std::fs::remove_dir_all(dir).unwrap();
     }
