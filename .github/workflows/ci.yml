@@ -35,6 +35,30 @@ jobs:
       - name: 构建 CLI
         run: cargo build -p lanzone-cli
 
+  selftest:
+    name: 端到端自测（selftest.sh）
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: cargo test
+        run: cargo test --workspace
+
+      - name: 构建 CLI
+        run: cargo build -p lanzone-cli
+
+      - name: 运行 E2E 自测基线
+        shell: bash
+        run: bash scripts/selftest.sh
+
   android:
     name: Android 构建
     runs-on: ubuntu-latest
