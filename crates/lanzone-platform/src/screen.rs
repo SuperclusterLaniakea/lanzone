@@ -369,7 +369,11 @@ pub fn capture_screenshot_file(dir: &std::path::Path) -> Result<std::path::PathB
         std::fs::write(&path, jpeg).map_err(|e| e.to_string())?;
         Ok(path)
     }
-    #[cfg(not(windows))]
+    #[cfg(all(unix, not(target_os = "android"), not(target_os = "macos")))]
+    {
+        grab_screenshot_file_unix(dir)
+    }
+    #[cfg(not(any(windows, unix)))]
     {
         let _ = dir;
         Err("当前平台暂未实现截图".into())
@@ -379,4 +383,220 @@ pub fn capture_screenshot_file(dir: &std::path::Path) -> Result<std::path::PathB
 pub fn encode_frame_jpeg_b64(jpeg: &[u8]) -> String {
     use base64::Engine as _;
     base64::engine::general_purpose::STANDARD.encode(jpeg)
+}
+
+// ---- Linux 屏幕采集（X11/XWayland）：XGetImage 抓根窗口 → 缩放 → JPEG ----
+// Wayland 原生会话需 PipeWire + Desktop Portal（弹窗授权），另行接入；
+// Wayland 下的 XWayland 应用会话可先走本后端。
+
+#[cfg(all(unix, not(target_os = "android"), not(target_os = "macos")))]
+mod x11_capture {
+    use super::{encode_resized, ScreenCapture, ScreenCaptureConfig};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    /// X11 AllPlanes（x11-dl 未导出该常量，定义为全 1 掩码）
+    const ALL_PLANES: std::os::raw::c_ulong = !0;
+
+    pub fn start(
+        sink: Arc<dyn Fn(Vec<u8>) + Send + Sync + 'static>,
+        config: ScreenCaptureConfig,
+    ) -> Result<ScreenCapture, String> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_thread = Arc::clone(&stop);
+
+        // X11 连接必须在采集线程内创建（xlib 非线程安全的 Display 复用不可靠）
+        std::thread::spawn(move || {
+            let err = run_loop(&sink, &config, &stop_thread);
+            if let Err(e) = err {
+                tracing::warn!("X11 屏幕采集退出: {e}");
+            }
+        });
+
+        Ok(ScreenCapture {
+            stop,
+            backend: "X11",
+            config,
+        })
+    }
+
+    fn run_loop(
+        sink: &Arc<dyn Fn(Vec<u8>) + Send + Sync + 'static>,
+        config: &ScreenCaptureConfig,
+        stop: &AtomicBool,
+    ) -> Result<(), String> {
+        let display = x11_dl::xlib::Xlib::open().map_err(|e| format!("加载 X11 库失败: {e}"))?;
+        unsafe {
+            let dpy = (display.XOpenDisplay)(std::ptr::null());
+            if dpy.is_null() {
+                return Err("无法连接 X Server（确认 DISPLAY 环境变量；Wayland 原生会话暂不支持）".into());
+            }
+            let root = (display.XDefaultRootWindow)(dpy);
+
+            let interval = Duration::from_millis(config.frame_interval_ms() as u64);
+            let mut first = true;
+            loop {
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                let started = Instant::now();
+
+                let mut attrs = std::mem::zeroed::<x11_dl::xlib::XWindowAttributes>();
+                if (display.XGetWindowAttributes)(dpy, root, &mut attrs) == 0 {
+                    (display.XCloseDisplay)(dpy);
+                    return Err("XGetWindowAttributes 失败".into());
+                }
+                let sw = attrs.width;
+                let sh = attrs.height;
+                if sw <= 0 || sh <= 0 {
+                    (display.XCloseDisplay)(dpy);
+                    return Err("根窗口尺寸无效".into());
+                }
+
+                let image = (display.XGetImage)(
+                    dpy,
+                    root,
+                    0,
+                    0,
+                    sw as u32,
+                    sh as u32,
+                    ALL_PLANES,
+                    x11_dl::xlib::ZPixmap,
+                );
+                if image.is_null() {
+                    (display.XCloseDisplay)(dpy);
+                    return Err("XGetImage 失败".into());
+                }
+                // 转换 BGRA 像素为 RGBA 并缩放编码
+                let img_ref = &*image;
+                let bytes_per_pixel = (img_ref.bits_per_pixel / 8).max(1) as usize;
+                let stride = img_ref.bytes_per_line as usize;
+                let data = std::slice::from_raw_parts(img_ref.data as *const u8, stride * sh as usize);
+                let out_w = config.width.min(sw as u32);
+                let out_h = config.height.min(sh as u32);
+                let mut rgba = image::RgbaImage::new(out_w, out_h);
+                for (y, row) in rgba.rows_mut().enumerate() {
+                    let sy = (y as u64 * sh as u64 / out_h as u64) as usize;
+                    for (x, px) in row.enumerate() {
+                        let sx = (x as u64 * sw as u64 / out_w as u64) as usize;
+                        let off = sy * stride + sx * bytes_per_pixel;
+                        if off + 3 < data.len() {
+                            // ZPixmap 默认序为 BGRX
+                            *px = image::Rgba([data[off + 2], data[off + 1], data[off], 255]);
+                        }
+                    }
+                }
+                (display.XDestroyImage)(image);
+
+                let jpeg = encode_resized(
+                    image::DynamicImage::ImageRgba8(rgba).to_rgba8(),
+                    *config,
+                )?;
+                sink(jpeg);
+
+                if first {
+                    tracing::info!("X11 屏幕采集就绪（{sw}x{sh} → {}x{}）", out_w, out_h);
+                    first = false;
+                }
+                let spend = started.elapsed();
+                if spend < interval {
+                    std::thread::sleep(interval - spend);
+                }
+            }
+            (display.XCloseDisplay)(dpy);
+        }
+        Ok(())
+    }
+
+    /// 抓一帧当前屏幕为 JPEG（截图发送用）。
+    pub fn screenshot_jpeg(config: &ScreenCaptureConfig) -> Result<Vec<u8>, String> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let cfg = *config;
+        std::thread::spawn(move || {
+            let sink: Arc<dyn Fn(Vec<u8>) + Send + Sync + 'static> =
+                Arc::new(move |jpeg: Vec<u8>| {
+                    let _ = tx.send(jpeg);
+                });
+            let display = x11_dl::xlib::Xlib::open().map_err(|e| format!("加载 X11 库失败: {e}"));
+            let _ = display.and_then(|_x| {
+                unsafe { grab_one(&sink, &cfg) }
+            });
+        });
+        rx.recv_timeout(Duration::from_secs(3))
+            .map_err(|_| "截图超时".to_string())
+    }
+
+    unsafe fn grab_one(
+        sink: &Arc<dyn Fn(Vec<u8>) + Send + Sync + 'static>,
+        config: &ScreenCaptureConfig,
+    ) -> Result<(), String> {
+        // 单帧抓取复用主循环逻辑：开一个短命采集即可
+        let display = x11_dl::xlib::Xlib::open().map_err(|e| format!("加载 X11 库失败: {e}"))?;
+        let dpy = (display.XOpenDisplay)(std::ptr::null());
+        if dpy.is_null() {
+            return Err("无法连接 X Server".into());
+        }
+        let root = (display.XDefaultRootWindow)(dpy);
+        let mut attrs = std::mem::zeroed::<x11_dl::xlib::XWindowAttributes>();
+        if (display.XGetWindowAttributes)(dpy, root, &mut attrs) == 0 {
+            (display.XCloseDisplay)(dpy);
+            return Err("XGetWindowAttributes 失败".into());
+        }
+        let sw = attrs.width;
+        let sh = attrs.height;
+        let img = (display.XGetImage)(dpy, root, 0, 0, sw as u32, sh as u32, ALL_PLANES, x11_dl::xlib::ZPixmap);
+        if img.is_null() {
+            (display.XCloseDisplay)(dpy);
+            return Err("XGetImage 失败".into());
+        }
+        let img_ref = &*img;
+        let bpp = (img_ref.bits_per_pixel / 8).max(1) as usize;
+        let stride = img_ref.bytes_per_line as usize;
+        let data = std::slice::from_raw_parts(img_ref.data as *const u8, stride * sh as usize);
+        let out_w = config.width.min(sw as u32);
+        let out_h = config.height.min(sh as u32);
+        let mut rgba = image::RgbaImage::new(out_w, out_h);
+        for (y, row) in rgba.rows_mut().enumerate() {
+            let sy = (y as u64 * sh as u64 / out_h as u64) as usize;
+            for (x, px) in row.enumerate() {
+                let sx = (x as u64 * sw as u64 / out_w as u64) as usize;
+                let off = sy * stride + sx * bpp;
+                if off + 3 < data.len() {
+                    *px = image::Rgba([data[off + 2], data[off + 1], data[off], 255]);
+                }
+            }
+        }
+        (display.XDestroyImage)(img);
+        (display.XCloseDisplay)(dpy);
+        let jpeg = encode_resized(image::DynamicImage::ImageRgba8(rgba).to_rgba8(), *config)?;
+        sink(jpeg);
+        Ok(())
+    }
+}
+
+#[cfg(all(unix, not(target_os = "android"), not(target_os = "macos")))]
+fn start_capture_impl(
+    sink: Arc<dyn Fn(Vec<u8>) + Send + Sync + 'static>,
+    config: ScreenCaptureConfig,
+) -> Result<ScreenCapture, String> {
+    x11_capture::start(sink, config)
+}
+
+#[cfg(all(unix, not(target_os = "android"), not(target_os = "macos")))]
+fn grab_screenshot_file_unix(dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    use super::ScreenCaptureConfig;
+    let jpeg = x11_capture::screenshot_jpeg(&ScreenCaptureConfig {
+        width: 1280,
+        height: 720,
+        fps: 1,
+        quality: 78,
+    })?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let path = dir.join(format!(
+        "screenshot-{}.jpg",
+        chrono::Local::now().format("%Y%m%d-%H%M%S")
+    ));
+    std::fs::write(&path, jpeg).map_err(|e| e.to_string())?;
+    Ok(path)
 }

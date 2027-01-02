@@ -26,3 +26,6 @@ nokhwa = { version = "0.10", default-features = false, features = ["input-native
 windows-capture = "1.5"
 windows = { version = "0.61", features = ["Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_Foundation", "Win32_Media_Audio"] }
 winreg = "0.56"
+
+[target.'cfg(all(unix, not(target_os = "android"), not(target_os = "macos")))'.dependencies]
+x11-dl = "2"
