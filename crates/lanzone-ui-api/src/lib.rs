@@ -1,6 +1,7 @@
 //! UI 与核心服务之间的命令/事件通道。
 //! UI 只通过本模块与 core 通信，不直接接触传输协议。
 
+pub mod dpapi;
 pub mod media;
 pub mod sound;
 pub mod version;
@@ -340,6 +341,15 @@ impl AppSettings {
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
         settings.migrate_legacy_data();
+        // 敏感字段解密（lzenc1: 前缀为 DPAPI 密文；解密失败按空值处理，避免明文残留）
+        if dpapi::is_protected(&settings.zone_token) {
+            settings.zone_token = dpapi::unprotect(&settings.zone_token)
+                .unwrap_or_default();
+        }
+        if dpapi::is_protected(&settings.db_password) {
+            settings.db_password = dpapi::unprotect(&settings.db_password)
+                .unwrap_or_default();
+        }
         settings
     }
 
@@ -347,7 +357,11 @@ impl AppSettings {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        if let Ok(json) = serde_json::to_string_pretty(self) {
+        // 落盘前加密敏感字段（不改动内存中的明文值）
+        let mut out = self.clone();
+        out.zone_token = dpapi::protect(&out.zone_token);
+        out.db_password = dpapi::protect(&out.db_password);
+        if let Ok(json) = serde_json::to_string_pretty(&out) {
             let _ = std::fs::write(path, json);
         }
     }

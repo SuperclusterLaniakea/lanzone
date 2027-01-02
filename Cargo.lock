@@ -4039,7 +4039,9 @@ dependencies = [
  "chrono",
  "gpui",
  "gpui_platform",
+ "hex",
  "lanzone-core",
+ "lanzone-crypto",
  "lanzone-discovery",
  "lanzone-media",
  "lanzone-platform",
@@ -4151,6 +4153,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing",
+ "windows 0.61.3",
 ]
 
 [[package]]

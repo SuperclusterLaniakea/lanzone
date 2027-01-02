@@ -2175,6 +2175,57 @@ impl OrbBoard {
                 )
                 .child(div().text_xs().text_color(rgb(p.muted)).child("SQLite 加密口令（默认 LanZone，保存设置后重启生效）"))
                 .child(inputs.db_password.clone())
+                .when(
+                    self.settings.db_password == lanzone_core::secret::DEFAULT_DB_PASSWORD,
+                    |d| {
+                        d.child(
+                            div().flex().items_center().justify_between().gap_2()
+                                .child(div().text_xs().text_color(rgb(p.red))
+                                    .child("⚠ 仍在使用默认口令，聊天记录可被任何拿到程序目录的人解密"))
+                                .child(theme::btn(
+                                    "set-random-db-password",
+                                    "🔑 一键改用随机口令（迁移历史记录）",
+                                    theme::ButtonKind::Danger,
+                                    dark, {
+                                        let this = this.clone();
+                                        move |_, cx| {
+                                            let _ = this.update(cx, |b, cx| {
+                                                let new_pw = hex::encode(
+                                                    lanzone_crypto::random_bytes::<16>()
+                                                );
+                                                let db = b.settings.profile_dir().join("history.sqlite");
+                                                let store = lanzone_core::history::HistoryStore::open(&db, &b.settings.db_password);
+                                                match store {
+                                                    Ok(store) => match store.rekey(&new_pw) {
+                                                        Ok(n) => {
+                                                            b.settings.db_password = new_pw.clone();
+                                                            inputs.db_password.update(cx, |input, cx| {
+                                                                input.set_text_silent(&new_pw, cx);
+                                                            });
+                                                            b.settings.save(&b.settings_path);
+                                                            b.save_settings_and_restart(cx);
+                                                            b.notify(
+                                                                format!("已改用随机口令并迁移 {n} 条记录，服务重启中"),
+                                                                ToastTone::Success,
+                                                            );
+                                                        }
+                                                        Err(e) => b.notify(
+                                                            format!("口令迁移失败: {e}"),
+                                                            ToastTone::Error,
+                                                        ),
+                                                    },
+                                                    Err(e) => b.notify(
+                                                        format!("打开聊天库失败: {e}"),
+                                                        ToastTone::Error,
+                                                    ),
+                                                }
+                                                cx.notify();
+                                            });
+                                        }
+                                    })),
+                            )
+                        },
+                )
                 // 聊天消息顺序
                 .child(div().text_xs().text_color(rgb(p.muted)).child("聊天消息顺序"))
                 .child(
