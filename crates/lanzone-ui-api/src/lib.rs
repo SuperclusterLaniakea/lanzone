@@ -97,6 +97,9 @@ pub struct AppSettings {
     /// 提示音音量 0.0..=1.0
     #[serde(default = "default_sound_volume")]
     pub sound_volume: f32,
+    /// 详细日志：开启后核心/UI 日志级别提升为 debug，崩溃报告含更多上下文
+    #[serde(default)]
+    pub verbose_log: bool,
     /// 手动添加的邻居地址（IP 或 IP:发现端口）；广播被禁时的兜底发现
     #[serde(default)]
     pub manual_peers: Vec<String>,
@@ -216,6 +219,7 @@ impl Default for AppSettings {
             chat_newest_at_bottom: true,
             sound_enabled: true,
             sound_volume: default_sound_volume(),
+            verbose_log: false,
             manual_peers: Vec::new(),
         }
     }

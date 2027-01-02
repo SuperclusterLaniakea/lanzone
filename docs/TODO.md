@@ -1,40 +1,36 @@
 # LanZone 待办清单
 
 > 生成时间：2027-01-01 · 基于当前 v0.6.1（build 20261226b）代码审查  
-> 优先级：P0 立即做 → P1 短期 → P2 中期 → P3 规划项
+> 优先级：P0 立即做 → P1 短期 → P2 中期 → P3 规划项  
+> 更新：2027-01-02 · P0 与 P1 全部完成，详见文末「已完成」
 
 ## P0 · 立即完善（工程合规与可构建性）
 
-- [ ] **补 LICENSE 文件**
-  - README 与 `Cargo.toml` 已声明 Apache-2.0，但根目录无许可证文本
-  - 验收：仓库根目录存在 `LICENSE`（Apache-2.0 全文）
-- [ ] **补全 Gradle Wrapper**
-  - 现状：只有 `android/gradle/wrapper/gradle-wrapper.properties`，缺 `gradlew`、`gradlew.bat`、`gradle-wrapper.jar`
-  - 验收：clone 后在 `android/` 下直接 `./gradlew assembleDebug` 可构建（不依赖 `.tools/gradle-8.9`）
-- [ ] **剥离仓库与发布物中的局域网隐私**
-  - `docs/screenshots/` 中的截图含本机 IP `192.168.3.88`、Zone ID、邻居昵称
-  - 方案：打码重制截图并重新提交；或换演示环境重拍
-  - 验收：公开仓库中不再出现真实 IP / Zone ID / 设备昵称
+- [x] **补 LICENSE 文件**（2027-01-01）
+  - 仓库根目录已添加 Apache-2.0 全文
+- [x] **补全 Gradle Wrapper**（2027-01-01）
+  - `gradlew`、`gradlew.bat`、`gradle-wrapper.jar` 已入库，clone 后可直接构建
+- [x] **剥离仓库与发布物中的局域网隐私**（2027-01-01）
+  - 截图状态栏/URL/node_id/二维码已打码或替换占位内容
 
 ## P1 · 短期（用户感知最强的功能与发布质量）
 
-- [ ] **断点续传 + 传输暂停/取消**（Phase 2 遗留）
-  - 分片流式写入已具备，需补：分片落盘状态记录、Range 续传协议帧、UI 暂停/继续/取消
-  - 验收：传输 1GB 文件中断网络后重连可续传；E2E 测试覆盖
-- [ ] **手动添加 IP 兜底发现**
-  - 现状：仅 UDP 广播发现，禁广播网络下无法互见
-  - 方案：设置页「手动添加邻居 (IP:端口)」→ 直接触发挑战握手；mDNS 可后置
-  - 验收：关闭组播的模拟网络下，手动添加后完成认证并互通
-- [ ] **Android release 签名**
-  - 现状：APK 为 debug 签名，无 signingConfig
-  - 方案：生成自有 keystore（不入库，路径走 `local.properties`），`build-android.sh` 出签名包
-  - 验收：Release 页 APK 为 release 签名，可覆盖安装升级
-- [ ] **GitHub Actions CI**
-  - 任务：`cargo check` + `cargo test --workspace` + `scripts/selftest.sh`（Windows runner），Android 构建任务可选
-  - 验收：每次 push 自动回归，badge 进 README
-- [ ] **桌面端崩溃报告与日志分级**
-  - 现状：Android 已有崩溃落盘，桌面端无统一 panic hook
-  - 验收：桌面崩溃写 `LanZoneData/logs/`，设置里可开/关详细日志
+- [x] **断点续传 + 传输暂停/取消**（2027-01-02 · commit e2915f7）
+  - 接收方 `Decision.resume_offset` 携带断点偏移，发送端 seek 续传；残留完整且 SHA-256 一致时秒传跳过
+  - 桌面传输条新增暂停/继续/取消，Android 传输 HUD 同步
+  - 单元测试 + `scripts/resume_e2e_test.py`（偏移续传、秒传、SHA 校验）已挂载 selftest
+- [x] **手动添加 IP 兜底发现**（2027-01-02 · commit 2df4e81）
+  - 发现层 HELLO/CHALLENGE/ACK 补齐对源地址单播；CLI `add-peer` 与 `serve --manual`；桌面设置页「手动邻居」区块；UniFFI `addManualPeer`
+  - 修复 on_challenge 写锁内读锁死锁
+  - `scripts/manual_peer_e2e_test.py`（单播认证 + 错误 Token 拒绝）已挂载 selftest
+- [x] **Android release 签名**（2027-01-02）
+  - `signingConfig` 从 `local.properties`/环境变量读取，keystore 不入库（`*.jks` 已忽略）
+  - apksigner 验证通过；无签名配置时自动回退 debug 签名，CI 构建不受影响
+- [x] **GitHub Actions CI**（2027-01-02）
+  - `.github/workflows/ci.yml`：Rust check/test/clippy + Android assembleDebug；README 已加 badge
+- [x] **桌面端崩溃报告与日志分级**（2027-01-02）
+  - panic hook 写 `<save_root>/logs/crash-<时间戳>.log`（含位置/消息/线程/堆栈），保留最近 10 份
+  - 设置页「诊断 → 详细日志」开关，开启后日志级别 debug（重启生效）
 
 ## P2 · 中期（体验与安全加固）
 
@@ -71,3 +67,5 @@
 - [x] 源码推送 GitHub（main · a1216e4 · 342 文件，无编译/隐私/临时文件）
 - [x] GitHub Release v0.6.1（Windows exe ×2、Android APK、Windows zip）
 - [x] README 含界面截图与功能说明
+- [x] P0 三项：LICENSE、Gradle Wrapper、截图隐私打码（32aa940）
+- [x] P1 五项：断点续传/暂停取消、手动 IP 兜底、release 签名、CI、崩溃报告（e2915f7 → 当前）

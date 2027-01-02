@@ -57,15 +57,21 @@ async fn open_main_window(
 }
 
 fn main() {
+    let path = AppSettings::settings_path();
+    let settings = AppSettings::load(&path);
+
+    // 崩溃报告：panic 时把堆栈与上下文写入 <save_root>/logs/crash-<时间戳>.log
+    install_crash_reporter(&settings);
+
+    let log_filter = if settings.verbose_log { "lanzone=debug" } else { "lanzone=info" };
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "lanzone=info".into()),
+                .unwrap_or_else(|_| log_filter.into()),
         )
         .try_init();
 
-    let path = AppSettings::settings_path();
-    let settings = AppSettings::load(&path);
+    let settings = settings;
     let (cmd_tx, mut evt_rx) = start_controller(settings.clone());
     let (tray_tx, mut tray_rx) = tokio::sync::mpsc::unbounded_channel::<TrayAction>();
     let main_window: Arc<Mutex<Option<WindowHandle<OrbBoard>>>> = Arc::new(Mutex::new(None));
@@ -203,4 +209,46 @@ fn main() {
 
         cx.activate(true);
     });
+}
+
+/// 安装崩溃报告：panic 时在 <save_root>/logs/ 落盘时间戳文件，保留最近 10 份。
+fn install_crash_reporter(settings: &AppSettings) {
+    let logs_dir = settings.save_root.join("logs");
+    let verbose = settings.verbose_log;
+    std::panic::set_hook(Box::new(move |info| {
+        let ts = chrono::Local::now().format("%Y%m%d-%H%M%S");
+        let location = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "unknown".to_string());
+        let payload = info
+            .payload()
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| info.payload().downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "unknown panic".to_string());
+        let report = format!(
+            "LanZone crash report\ntime: {}\nlocation: {}\nmessage: {}\nverbose_log: {}\nthread: {:?}\n\nbacktrace:\n{}\n",
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+            location,
+            payload,
+            verbose,
+            std::thread::current().name().unwrap_or("<unnamed>"),
+            std::backtrace::Backtrace::force_capture(),
+        );
+        if std::fs::create_dir_all(&logs_dir).is_ok() {
+            let _ = std::fs::write(logs_dir.join(format!("crash-{ts}.log")), report);
+        }
+        if let Ok(entries) = std::fs::read_dir(&logs_dir) {
+            let mut crashes: Vec<_> = entries
+                .filter_map(|e| e.ok())
+                .filter(|e| e.file_name().to_string_lossy().starts_with("crash-"))
+                .collect();
+            crashes.sort_by_key(|e| e.file_name());
+            while crashes.len() > 10 {
+                let oldest = crashes.remove(0);
+                let _ = std::fs::remove_file(oldest.path());
+            }
+        }
+    }));
 }

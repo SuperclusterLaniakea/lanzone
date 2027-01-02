@@ -2293,6 +2293,27 @@ impl OrbBoard {
                             }
                         })),
                 )
+                // 详细日志与崩溃报告开关
+                .child(div().text_xs().text_color(rgb(p.muted)).child("诊断"))
+                .child(theme::btn(
+                    "set-verbose-log",
+                    if self.settings.verbose_log { "🐞 详细日志: 已开启" } else { "🐞 详细日志: 已关闭" },
+                    if self.settings.verbose_log { theme::ButtonKind::Active } else { theme::ButtonKind::Secondary },
+                    dark, {
+                        let this = this.clone();
+                        move |_, cx| {
+                            let _ = this.update(cx, |b, cx| {
+                                b.settings.verbose_log = !b.settings.verbose_log;
+                                b.settings.save(&b.settings_path);
+                                b.notify(
+                                    "重启后生效；崩溃报告保存在接收目录 logs/ 下",
+                                    ToastTone::Info,
+                                );
+                                cx.notify();
+                            });
+                        }
+                    }),
+                )
                 .child(div().text_xs().text_color(rgb(p.muted)).child("主题色"))
                 .child(
                     div().flex().flex_wrap().gap_1()
