@@ -291,7 +291,7 @@ pub struct OrbBoard {
     pub guest: Option<(String, String)>,
     pub media_items: Vec<MediaListItem>,
     pub diagnostics: Option<String>,
-    pub upgrade_notices: Vec<(String, String, String)>,
+    pub upgrade_notices: Vec<(String, lanzone_core::upgrade::UpgradeManifest)>,
     pub recording_path: Option<String>,
     pub group_messages: Vec<ChatMessage>,
     pub group_input: Entity<TextInput>,
@@ -448,6 +448,27 @@ impl OrbBoard {
             cameras: lanzone_platform::camera::list_cameras(),
             interfaces: lanzone_discovery::network_interfaces(),
         });
+    }
+
+    /// 在接收目录两级深度内查找升级包（发送方按昵称建子目录存放）
+    fn locate_upgrade_package(&self, filename: &str) -> Option<std::path::PathBuf> {
+        fn walk(dir: &std::path::Path, filename: &str, depth: u8) -> Option<std::path::PathBuf> {
+            if depth > 2 {
+                return None;
+            }
+            for entry in std::fs::read_dir(dir).ok()?.flatten() {
+                let path = entry.path();
+                if path.is_file() && path.file_name().is_some_and(|n| n == filename) {
+                    return Some(path);
+                } else if path.is_dir() {
+                    if let Some(found) = walk(&path, filename, depth + 1) {
+                        return Some(found);
+                    }
+                }
+            }
+            None
+        }
+        walk(&self.settings.save_root, filename, 0)
     }
 
     fn save_settings_and_restart(&mut self, cx: &mut Context<Self>) {
@@ -1286,8 +1307,8 @@ impl OrbBoard {
                 _ => return,
             },
             UiEvent::UpgradeNoticeReceived { nickname, manifest, .. } => {
-                self.upgrade_notices.push((nickname, manifest.version, manifest.filename));
-                self.notify("收到 Zone 内升级通知", ToastTone::Info);
+                self.upgrade_notices.push((nickname, manifest));
+                self.notify("收到 Zone 内升级通知，可在设置中校验并应用", ToastTone::Info);
             }
             UiEvent::GuestUploaded { filename, size, .. } => {
                 self.notify(format!("访客上传: {} ({})", filename, theme::format_bytes(size)), ToastTone::Success);
@@ -2469,6 +2490,42 @@ impl OrbBoard {
                             }
                         })),
                 )
+                .when(!self.upgrade_notices.is_empty(), |d| {
+                    d.children(self.upgrade_notices.iter().enumerate().map(|(idx, (nick, mf))| {
+                        let this = this.clone();
+                        let nick = nick.clone();
+                        let mf = mf.clone();
+                        div().flex().items_center().justify_between().gap_2()
+                            .child(div().text_xs().text_color(rgb(p.amber))
+                                .child(format!("⬆ {} 推送了新版本 v{}（{}）", nick, mf.version, mf.filename)))
+                            .child(theme::btn(
+                                &format!("apply-upgrade-{idx}"),
+                                "校验并应用",
+                                theme::ButtonKind::Active,
+                                dark, move |_, cx| {
+                                    let _ = this.update(cx, |b, cx| {
+                                        match b.locate_upgrade_package(&mf.filename) {
+                                            Some(pkg) => match lanzone_core::upgrade::apply_upgrade(&mf, &pkg) {
+                                                Ok(msg) => {
+                                                    b.notify(msg, ToastTone::Success);
+                                                    let _ = b.settings.save(&b.settings_path);
+                                                    cx.notify();
+                                                    // 给 toast 留一拍，然后交给更新脚本重启
+                                                    std::thread::sleep(std::time::Duration::from_millis(600));
+                                                    std::process::exit(0);
+                                                }
+                                                Err(e) => b.notify(format!("升级校验失败: {e}"), ToastTone::Error),
+                                            },
+                                            None => b.notify(
+                                                format!("未找到升级包 {}（请先接收对方发送的文件）", mf.filename),
+                                                ToastTone::Warn,
+                                            ),
+                                        }
+                                    });
+                                }),
+                            )
+                    }))
+                })
                 // 个人资料与头像
                 .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("个人名片与头像"))
                 .child(

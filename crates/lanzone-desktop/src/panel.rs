@@ -748,8 +748,9 @@ impl OrbBoard {
                             .children(
                                 self.upgrade_notices
                                     .iter()
-                                    .map(|(nick, ver, file)| {
-                                        div().text_xs().child(format!("{nick}: {ver} · {file}"))
+                                    .map(|(nick, mf)| {
+                                        div().text_xs()
+                                            .child(format!("{nick}: v{} · {}", mf.version, mf.filename))
                                     })
                                     .collect::<Vec<_>>(),
                             )
