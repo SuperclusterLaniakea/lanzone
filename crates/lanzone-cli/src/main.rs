@@ -250,6 +250,9 @@ async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()))
         .with_target(false)
+        // 日志走 stderr：diagnostics/medialib 等命令的 stdout 承载 JSON 与结构化输出，
+        // tracing-log 桥接的 mdns-sd ERROR 若打到 stdout 会污染下游 json.loads。
+        .with_writer(std::io::stderr)
         .init();
 
     match cli.command {
