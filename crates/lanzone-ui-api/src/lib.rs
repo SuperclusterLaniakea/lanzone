@@ -97,6 +97,9 @@ pub struct AppSettings {
     /// 提示音音量 0.0..=1.0
     #[serde(default = "default_sound_volume")]
     pub sound_volume: f32,
+    /// 手动添加的邻居地址（IP 或 IP:发现端口）；广播被禁时的兜底发现
+    #[serde(default)]
+    pub manual_peers: Vec<String>,
 }
 
 fn default_sound_enabled() -> bool {
@@ -213,6 +216,7 @@ impl Default for AppSettings {
             chat_newest_at_bottom: true,
             sound_enabled: true,
             sound_volume: default_sound_volume(),
+            manual_peers: Vec::new(),
         }
     }
 }
@@ -396,6 +400,8 @@ pub enum UiEvent {
     TransferProgress { transfer_id: String, received: u64, total: u64 },
     TransferCompleted { transfer_id: String, saved_paths: Vec<PathBuf> },
     TransferFailed { transfer_id: String, reason: String },
+    /// 手动添加邻居已发出单播 HELLO（认证结果随后经 PeerJoined/失败提示反馈）
+    PeerManualAdded { addr: String, message: String },
     MediaSignalReceived {
         from: String,
         nickname: String,
@@ -690,6 +696,8 @@ pub enum UiCommand {
     CancelTransfer { transfer_id: String },
     PauseTransfer { transfer_id: String },
     ResumeTransfer { transfer_id: String },
+    /// 手动添加邻居（IP 或 IP:发现端口），广播被禁时的兜底
+    AddManualPeer { addr: String },
 }
 
 /// 仅在首次通话或收到媒体信令时初始化媒体协调器，避免空载常驻 HashMap 与录制对象。
@@ -823,6 +831,10 @@ pub fn start_controller(mut settings: AppSettings) -> (mpsc::Sender<UiCommand>, 
             return;
         };
         service.set_blacklist(settings.blacklist.clone());
+        // 启动时向手动添加的邻居逐个单播 HELLO（广播被禁时的兜底发现）
+        for addr in settings.manual_peers.clone() {
+            let _ = service.add_manual_peer(addr.trim());
+        }
         let mut pending_messages = load_pending(&profile);
         if let Some(kbps) = settings.rate_limit_kbps {
             service.set_rate_limit(Some(kbps.saturating_mul(1024))).await;
@@ -2055,6 +2067,16 @@ pub fn start_controller(mut settings: AppSettings) -> (mpsc::Sender<UiCommand>, 
                         UiCommand::ResumeTransfer { transfer_id } => {
                             if let Err(e) = service.resume_transfer(&transfer_id).await {
                                 let _ = evt_tx.send(UiEvent::Error(format!("恢复传输失败: {e}"))).await;
+                            }
+                        }
+                        UiCommand::AddManualPeer { addr } => {
+                            match service.add_manual_peer(&addr) {
+                                Ok(msg) => {
+                                    let _ = evt_tx.send(UiEvent::PeerManualAdded { addr, message: msg }).await;
+                                }
+                                Err(e) => {
+                                    let _ = evt_tx.send(UiEvent::Error(format!("添加邻居失败: {e}"))).await;
+                                }
                             }
                         }
                     }

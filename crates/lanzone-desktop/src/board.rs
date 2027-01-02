@@ -228,6 +228,7 @@ pub struct SettingsInputs {
     pub audio_output: Entity<TextInput>,
     pub camera_device: Entity<TextInput>,
     pub db_password: Entity<TextInput>,
+    pub manual_peer: Entity<TextInput>,
     pub audio_inputs: Vec<String>,
     pub audio_outputs: Vec<String>,
     pub cameras: Vec<String>,
@@ -441,6 +442,7 @@ impl OrbBoard {
             audio_output: make("自动选择扬声器", s.audio_output.clone().unwrap_or_default(), window, cx),
             camera_device: make("自动选择摄像头", s.camera_device.clone().unwrap_or_default(), window, cx),
             db_password: make("SQLite 加密口令（默认 LanZone）", s.db_password.clone(), window, cx),
+            manual_peer: make("IP 或 IP:端口", String::new(), window, cx),
             audio_inputs: lanzone_media::audio::input_devices(),
             audio_outputs: lanzone_media::audio::output_devices(),
             cameras: lanzone_platform::camera::list_cameras(),
@@ -1020,6 +1022,9 @@ impl OrbBoard {
                     card.status = format!("失败: {reason}");
                 }
                 self.notify(format!("传输失败: {reason}"), ToastTone::Error);
+            }
+            UiEvent::PeerManualAdded { addr, message } => {
+                self.notify(format!("手动邻居 {addr}：{message}"), ToastTone::Info);
             }
             UiEvent::MediaSignalReceived { from, nickname, signal } => {
                 match signal {
@@ -2612,6 +2617,46 @@ impl OrbBoard {
                             })),
                     )
                 })
+                // 手动添加邻居：广播被路由器/防火墙抑制时的兜底发现
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("🛰 手动添加邻居（广播被禁时兜底）"))
+                .child(inputs.manual_peer.clone())
+                .child(
+                    div().flex().flex_wrap().gap_1()
+                        .child(theme::btn("manual-peer-add", "➕ 添加", theme::ButtonKind::Primary, dark, {
+                            let this = this.clone();
+                            let cmd = cmd.clone();
+                            move |_, cx| {
+                                let _ = this.update(cx, |b, cx| {
+                                    let Some(inputs) = b.settings_inputs.as_ref() else { return };
+                                    let addr = inputs.manual_peer.read(cx).text().trim().to_string();
+                                    if addr.is_empty() {
+                                        b.notify("请输入邻居地址（IP 或 IP:端口）", ToastTone::Warn);
+                                        cx.notify();
+                                        return;
+                                    }
+                                    let _ = cmd.try_send(UiCommand::AddManualPeer { addr: addr.clone() });
+                                    if !b.settings.manual_peers.contains(&addr) {
+                                        b.settings.manual_peers.push(addr.clone());
+                                        b.settings.save(&b.settings_path);
+                                    }
+                                    b.notify(format!("已向 {addr} 单播 HELLO，等待 Zone 认证"), ToastTone::Info);
+                                    cx.notify();
+                                });
+                            }
+                        }))
+                        .children(self.settings.manual_peers.clone().into_iter().enumerate().map(|(idx, addr)| {
+                            let this = this.clone();
+                            theme::btn(&format!("manual-peer-del-{idx}"), &format!("移除 {addr}"), theme::ButtonKind::Secondary, dark, move |_, cx| {
+                                let _ = this.update(cx, |b, cx| {
+                                    b.settings.manual_peers.retain(|x| x != &addr);
+                                    b.settings.save(&b.settings_path);
+                                    b.notify("已移除手动邻居（重启后不再单播）", ToastTone::Info);
+                                    cx.notify();
+                                });
+                            })
+                        })),
+                )
+                .child(div().text_xs().text_color(rgb(p.muted)).child("添加立即生效；列表随服务启动自动单播，移除项重启后不再单播"))
                 .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("接收策略"))
                 .children([
                     ("直接接收", ReceiveMode::AutoAccept),

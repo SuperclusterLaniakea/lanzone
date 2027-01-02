@@ -25,7 +25,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 use tokio::net::UdpSocket;
 use tokio::sync::{Notify, mpsc, oneshot};
-use tracing::{debug, trace, warn};
+use tracing::{debug, info, trace, warn};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -97,6 +97,8 @@ pub struct DiscoveryHandle {
     peers: Arc<RwLock<HashMap<String, PeerInfo>>>,
     invisible: Arc<AtomicBool>,
     wake: Arc<Notify>,
+    /// 手动添加邻居的指令通道：向指定地址单播 HELLO（广播被禁时的兜底）
+    manual_tx: tokio::sync::mpsc::UnboundedSender<SocketAddrV4>,
 }
 
 impl DiscoveryHandle {
@@ -104,6 +106,12 @@ impl DiscoveryHandle {
     pub fn set_invisible(&self, invisible: bool) {
         self.invisible.store(invisible, Ordering::SeqCst);
         self.wake.notify_one();
+    }
+
+    /// 手动添加邻居：向 `ip[:discovery_port]` 单播 HELLO，走正常挑战握手与 Zone 校验。
+    /// 广播被路由器/防火墙抑制时的兜底路径；加入后随每轮心跳保持刷新。
+    pub fn add_manual_peer(&self, target: SocketAddrV4) {
+        let _ = self.manual_tx.send(target);
     }
 
     pub fn is_invisible(&self) -> bool {
@@ -360,6 +368,9 @@ struct DiscoveryService {
     transport_port: u16,
     caps: u32,
     broadcast_targets: Vec<SocketAddrV4>,
+    /// 手动添加的邻居地址：每轮心跳对其单播 HELLO，保持在线刷新
+    manual_targets: Vec<SocketAddrV4>,
+    manual_rx: tokio::sync::mpsc::UnboundedReceiver<SocketAddrV4>,
     invisible: Arc<AtomicBool>,
     wake: Arc<Notify>,
     peers: Arc<RwLock<HashMap<String, PeerInfo>>>,
@@ -388,6 +399,7 @@ pub fn start(config: DiscoveryConfig) -> Result<(DiscoveryHandle, mpsc::Receiver
         .collect();
     debug!("发现广播目标: {:?}", broadcast_targets);
 
+    let (manual_tx, manual_rx) = tokio::sync::mpsc::unbounded_channel();
         let svc = DiscoveryService {
             socket,
             zone_name: config.zone_name,
@@ -398,6 +410,8 @@ pub fn start(config: DiscoveryConfig) -> Result<(DiscoveryHandle, mpsc::Receiver
             transport_port: config.transport_port,
             caps: config.caps,
         broadcast_targets,
+        manual_targets: Vec::new(),
+        manual_rx,
         invisible: Arc::clone(&invisible),
         wake: Arc::clone(&wake),
         peers: Arc::clone(&peers),
@@ -421,6 +435,7 @@ pub fn start(config: DiscoveryConfig) -> Result<(DiscoveryHandle, mpsc::Receiver
             peers,
             invisible,
             wake,
+            manual_tx,
         },
         events_rx,
     ))
@@ -443,6 +458,18 @@ impl DiscoveryService {
                         self.broadcast_hello().await;
                     }
                     self.cleanup();
+                }
+                target = self.manual_rx.recv() => {
+                    // 手动添加邻居：登记地址并立即单播 HELLO，触发正常挑战握手
+                    if let Some(addr) = target {
+                        if !self.manual_targets.contains(&addr) {
+                            info!("手动添加邻居: {addr}");
+                            self.manual_targets.push(addr);
+                        }
+                        if !self.invisible.load(Ordering::SeqCst) {
+                            self.unicast_hello(SocketAddr::V4(addr)).await;
+                        }
+                    }
                 }
                 _ = self.wake.notified() => {
                     // 从隐身恢复可见时立即广播 HELLO，不必等待下一轮 ticker。
@@ -475,7 +502,18 @@ impl DiscoveryService {
         }
     }
 
-    async fn broadcast_hello(&mut self) {
+    /// 向手动添加的邻居单播 HELLO：广播被禁时的兜底路径
+    async fn unicast_hello(&mut self, target: SocketAddr) {
+        let datagram = self.make_hello_datagram();
+        if let Some(d) = datagram {
+            if let Err(e) = self.socket.send_to(&d, target).await {
+                trace!("单播 HELLO 失败 to {target}: {e}");
+            }
+        }
+    }
+
+    /// 构造 HELLO 数据报并登记本次 nonce（用于识别 echo）。
+    fn make_hello_datagram(&mut self) -> Option<Vec<u8>> {
         let nonce = random_nonce();
         let hello = Hello {
             version: PROTOCOL_VERSION as u32,
@@ -490,11 +528,22 @@ impl DiscoveryService {
             transport_port: self.transport_port as u32,
             zone_id: self.zone_id.clone(),
         };
-        let Ok(datagram) = encode_datagram(discovery_kind::HELLO, &hello) else {
+        let datagram = encode_datagram(discovery_kind::HELLO, &hello).ok()?;
+        self.my_hello_nonces.insert(nonce, Instant::now());
+        Some(datagram)
+    }
+
+    async fn broadcast_hello(&mut self) {
+        let Some(datagram) = self.make_hello_datagram() else {
             return;
         };
-        self.my_hello_nonces.insert(nonce, Instant::now());
         self.broadcast(&datagram).await;
+        // 手动添加的邻居同步刷新（单播），保持不依赖广播
+        for &target in &self.manual_targets {
+            if let Err(e) = self.socket.send_to(&datagram, SocketAddr::V4(target)).await {
+                trace!("单播 HELLO 失败 to {target}: {e}");
+            }
+        }
     }
 
     fn cleanup(&mut self) {
@@ -634,7 +683,12 @@ impl DiscoveryService {
             mac: mac.to_vec(),
         };
         let datagram = encode_datagram(discovery_kind::CHALLENGE, &challenge)?;
+        // 单播 + 广播双发：单播保证跨端口/手动添加的邻居可达，广播兼容
+        // Windows 同机多实例（同端口单播只投递给一个套接字）
         self.broadcast(&datagram).await;
+        if let Err(e) = self.socket.send_to(&datagram, addr).await {
+            trace!("单播 CHALLENGE 失败 to {addr}: {e}");
+        }
         self.last_challenge_sent.insert(id_arr, now);
         self.pending_challenges.insert(
             id_arr,
@@ -693,28 +747,40 @@ impl DiscoveryService {
             mac: mac.to_vec(),
         };
         let datagram = encode_datagram(discovery_kind::ACK, &ack)?;
+        // 单播 + 广播双发，理由同 CHALLENGE
         self.broadcast(&datagram).await;
+        if let Err(e) = self.socket.send_to(&datagram, addr).await {
+            trace!("单播 ACK 失败 to {addr}: {e}");
+        }
 
         let id = hex::encode(id_b);
         let event = {
             let mut table = self.peers.write().expect("peer table lock poisoned");
-            if let Some(peer) = table.get_mut(&id) {
-                let was_new = peer.state != PeerState::Authenticated;
-                peer.state = PeerState::Authenticated;
-                peer.addr = addr.to_string();
-                peer.last_seen = Instant::now();
-                if was_new {
-                    Some(DiscoveryEvent::PeerJoined(peer.clone()))
-                } else {
+            match table.get_mut(&id) {
+                Some(peer) => {
+                    let was_new = peer.state != PeerState::Authenticated;
+                    peer.state = PeerState::Authenticated;
+                    peer.addr = addr.to_string();
+                    peer.last_seen = Instant::now();
+                    if was_new {
+                        Some(DiscoveryEvent::PeerJoined(peer.clone()))
+                    } else {
+                        None
+                    }
+                }
+                None => {
+                    // 陌生对端的 CHALLENGE 不直接建表认证：若对端隐身（只听不播），
+                    // 此处建表会导致本端反向"发现"隐身方。认证交由对端随后的
+                    // 单播 HELLO 走 on_hello → CHALLENGE → ACK 正常流程完成。
                     None
                 }
-            } else {
-                None
             }
         };
         if let Some(ev) = event {
             debug!("已认证对端加入: {id}");
             let _ = self.events.send(ev).await;
+            // 顺带单播 HELLO，让对方补齐我们的昵称/能力/端口信息
+            self.unicast_hello(addr).await;
         }
         Ok(())
     }
@@ -768,6 +834,9 @@ impl DiscoveryService {
         if let Some(ev) = event {
             debug!("双向认证完成: {id}");
             let _ = self.events.send(ev).await;
+            // 单播 HELLO 让对方补齐我们的昵称/能力/端口信息；
+            // 手动单播场景（广播被禁）下这是对方完成认证的唯一途径
+            self.unicast_hello(addr).await;
         }
         Ok(())
     }

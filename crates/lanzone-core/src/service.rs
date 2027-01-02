@@ -630,6 +630,23 @@ impl LanZoneService {
         Ok(())
     }
 
+    /// 手动添加邻居：向 `ip[:discovery_port]` 单播 HELLO，走正常挑战握手与 Zone 校验。
+    /// 广播被路由器/防火墙抑制时的兜底路径；此后每轮心跳对其单播刷新。
+    pub fn add_manual_peer(&self, target: &str) -> Result<String> {
+        let target = target.trim();
+        let addr = if let Ok(sa) = target.parse::<std::net::SocketAddrV4>() {
+            sa
+        } else if let Ok(ip) = target.parse::<std::net::Ipv4Addr>() {
+            std::net::SocketAddrV4::new(ip, self.discovery.port)
+        } else {
+            return Err(Error::PolicyRejected(format!(
+                "无法解析邻居地址（需要 IPv4 或 IPv4:端口）: {target}"
+            )));
+        };
+        self.discovery.add_manual_peer(addr);
+        Ok(format!("已向 {addr} 单播 HELLO，等待 Zone 认证完成"))
+    }
+
     pub async fn send_text(&self, peer_id: &str, text: impl Into<String>) -> Result<i64> {
         if self.is_blacklisted(peer_id) {
             return Err(Error::PolicyRejected("对方在黑名单中".into()));

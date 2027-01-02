@@ -198,6 +198,11 @@ impl LanZoneClient {
         let _ = self.cmd_tx.try_send(UiCommand::CancelTransfer { transfer_id });
     }
 
+    /// 手动添加邻居（IP 或 IP:发现端口）；广播被禁时的兜底发现
+    pub fn add_manual_peer(&self, addr: String) {
+        let _ = self.cmd_tx.try_send(UiCommand::AddManualPeer { addr });
+    }
+
     pub fn set_receive_mode(&self, mode: ReceiveModeBridge) {
         let _ = self.cmd_tx.try_send(UiCommand::SetReceiveMode(mode.into()));
     }
@@ -533,6 +538,7 @@ fn dispatch(listener: &Arc<dyn LanZoneListener>, ev: UiEvent) {
         | UiEvent::RelayElected { .. }
         | UiEvent::CallDeclined { .. } => {}
         UiEvent::Error(msg) => listener.on_error(msg),
+        UiEvent::PeerManualAdded { .. } => {}
         ev @ (UiEvent::UpgradeNoticeReceived { .. }
         | UiEvent::GuestUploaded { .. }
         | UiEvent::GuestChannelStarted { .. }

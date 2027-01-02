@@ -202,9 +202,32 @@ class LanZoneRuntime : LanZoneListener {
         try {
             client = LanZoneClient.start(zoneName, token, nickname, saveRoot, mode, this)
             client?.setBlacklist(blacklist.toList())
+            // 手动添加的邻居：启动即单播 HELLO（广播被禁时的兜底发现）
+            appContext?.let { applyManualPeers(it) }
         } catch (e: Exception) {
             toast.value = "启动失败: ${e.message}"
         }
+    }
+
+    /** 应用持久化的手动邻居列表（逗号/空白分隔的 IP[:端口]）。 */
+    fun applyManualPeers(context: android.content.Context) {
+        val prefs = context.getSharedPreferences("lanzone_ui", android.content.Context.MODE_PRIVATE)
+        prefs.getString("manual_peers", "").orEmpty()
+            .split(Regex("[,;，\\s]+"))
+            .filter { it.isNotBlank() }
+            .forEach { client?.addManualPeer(it.trim()) }
+    }
+
+    /** 添加并持久化手动邻居。 */
+    fun addManualPeer(context: android.content.Context, addr: String) {
+        val prefs = context.getSharedPreferences("lanzone_ui", android.content.Context.MODE_PRIVATE)
+        val existing = prefs.getString("manual_peers", "").orEmpty()
+            .split(Regex("[,;，\\s]+")).filter { it.isNotBlank() }.toMutableList()
+        if (!existing.contains(addr)) {
+            existing.add(addr)
+            prefs.edit().putString("manual_peers", existing.joinToString(",")).apply()
+        }
+        client?.addManualPeer(addr)
     }
 
     fun stop() {

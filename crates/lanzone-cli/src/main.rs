@@ -47,6 +47,9 @@ struct CommonArgs {
     /// 接收文件保存根目录
     #[arg(long)]
     save_root: Option<PathBuf>,
+    /// 手动添加邻居（IP 或 IP:发现端口，可重复）；广播被禁时的兜底发现
+    #[arg(long = "manual")]
+    manual: Vec<String>,
     /// 接收策略：auto / ask / save_as / reject
     #[arg(long, default_value = "auto")]
     policy: String,
@@ -197,6 +200,17 @@ enum Commands {
         #[arg(long, default_value_t = 20)]
         wait: u64,
     },
+    /// 手动添加邻居：向指定地址单播 HELLO 并等待 Zone 认证（广播被禁时的兜底）
+    AddPeer {
+        #[command(flatten)]
+        common: CommonArgs,
+        /// 目标地址：IPv4 或 IPv4:发现端口
+        #[arg(long)]
+        addr: String,
+        /// 等待认证完成的秒数
+        #[arg(long, default_value_t = 10)]
+        wait: u64,
+    },
 }
 
 fn default_profile_dir(port: u16) -> PathBuf {
@@ -236,6 +250,7 @@ async fn main() -> Result<()> {
     match cli.command {
         Commands::Discover { common, once } => discover_only(common, once).await,
         Commands::Serve { common, once, share } => serve(common, once, share).await,
+        Commands::AddPeer { common, addr, wait } => add_peer(common, &addr, wait).await,
         Commands::SendText {
             common,
             peer,
@@ -425,6 +440,13 @@ fn build_service_config(common: &CommonArgs) -> Result<ServiceConfig> {
 async fn serve(common: CommonArgs, once: Option<u64>, share: Vec<PathBuf>) -> Result<()> {
     let cfg = build_service_config(&common)?;
     let (service, mut events) = LanZoneService::start(cfg).await?;
+    // 手动添加的邻居：逐个单播 HELLO（广播被禁时的兜底发现）
+    for addr in &common.manual {
+        match service.add_manual_peer(addr) {
+            Ok(msg) => println!("[manual] {msg}"),
+            Err(e) => println!("[manual] 添加 {addr} 失败: {e}"),
+        }
+    }
     let shares: Vec<lanzone_core::protocol::SharedItem> = share
         .iter()
         .filter_map(|p| {
@@ -1036,4 +1058,64 @@ async fn net_check(common: CommonArgs, wait: u64) -> Result<()> {
     }
     handle.shutdown();
     Ok(())
+}
+
+/// 手动添加邻居：向指定地址单播 HELLO，等待挑战握手完成并打印对端身份。
+/// 只走发现层（不做传输建连），认证后即退出；后续通信由正常服务流程按需建连。
+async fn add_peer(common: CommonArgs, addr: &str, wait: u64) -> Result<()> {
+    let (identity, _profile, zone_key) = make_identity(&common)?;
+    let (handle, mut events) = lanzone_discovery::start(DiscoveryConfig {
+        zone_name: common.name.clone(),
+        zone_key,
+        identity,
+        port: common.port,
+        transport_port: common.transport_port,
+        caps: caps::FILE_TRANSFER
+            | caps::FOLDER_TRANSFER
+            | caps::TEXT_MESSAGE
+            | caps::AUDIO_VIDEO
+            | caps::SCREEN_SHARE
+            | caps::WHITEBOARD,
+        interface_ip: parse_interface(&common.interface)?,
+        invisible: false,
+    })
+    .context("启动发现服务失败")?;
+    let trimmed = addr.trim();
+    let target = if let Ok(sa) = trimmed.parse::<std::net::SocketAddrV4>() {
+        sa
+    } else if let Ok(ip) = trimmed.parse::<std::net::Ipv4Addr>() {
+        std::net::SocketAddrV4::new(ip, handle.port)
+    } else {
+        anyhow::bail!("无法解析邻居地址（需要 IPv4 或 IPv4:端口）: {addr}")
+    };
+    handle.add_manual_peer(target);
+    println!("[manual] 已向 {target} 单播 HELLO，等待 Zone 认证完成");
+    let deadline = Instant::now() + Duration::from_secs(wait);
+    let mut found: Option<String> = None;
+    while Instant::now() < deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match tokio::time::timeout(remaining, events.recv()).await {
+            Ok(Some(DiscoveryEvent::PeerJoined(p))) => {
+                println!("[认证成功] {} ({}) @ {}", p.nickname, p.node_id, p.addr);
+                found = Some(p.node_id);
+                break;
+            }
+            Ok(Some(_)) => {}
+            _ => break,
+        }
+    }
+    handle.shutdown();
+    // 认证成功即退出；发现层句柄已关闭，避免常驻任务影响进程退出
+    match found {
+        Some(id) => {
+            println!("node_id={id}");
+            std::process::exit(0);
+        }
+        None => {
+            eprintln!(
+                "Error: 等待超时：未能在 {wait}s 内完成 Zone 认证（检查地址、发现端口与 Zone Token 是否一致）"
+            );
+            std::process::exit(1);
+        }
+    }
 }
