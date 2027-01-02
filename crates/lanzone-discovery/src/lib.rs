@@ -85,6 +85,9 @@ pub struct DiscoveryConfig {
     pub interface_ip: Option<Ipv4Addr>,
     /// 隐身：不广播 HELLO、不回应 CHALLENGE，但仍监听他人 HELLO 并可主动建连。
     pub invisible: bool,
+    /// mDNS 兜底发现（_lanzone._udp.local，广播被禁但仍允许组播的网络可用）。
+    /// 未指定时默认关闭，避免组播被禁环境反复重试。
+    pub enable_mdns: Option<bool>,
 }
 
 #[derive(Clone)]
@@ -425,6 +428,20 @@ pub fn start(config: DiscoveryConfig) -> Result<(DiscoveryHandle, mpsc::Receiver
         svc.run(shutdown_rx).await;
     });
 
+    // mDNS 兜底发现：与手动添加同一条认证路径（解析到同 Zone 的对端后单播 HELLO）
+    if config.enable_mdns.unwrap_or(false) {
+        match spawn_mdns_actor(
+            &node_id,
+            &zone_id,
+            config.port,
+            config.interface_ip,
+            manual_tx.clone(),
+        ) {
+            Ok(_) => debug!("mDNS 兜底发现已启用 (_lanzone._udp.local)"),
+            Err(e) => warn!("mDNS 启用失败（跳过，不影响广播发现）: {e}"),
+        }
+    }
+
     Ok((
         DiscoveryHandle {
             shutdown: Arc::new(std::sync::Mutex::new(Some(shutdown_tx))),
@@ -439,6 +456,83 @@ pub fn start(config: DiscoveryConfig) -> Result<(DiscoveryHandle, mpsc::Receiver
         },
         events_rx,
     ))
+}
+
+/// 启动 mDNS 发布/浏览：实例名 = 本机 node_id，TXT 带 zone_id 过滤跨 Zone 噪声。
+/// 解析到同 Zone 对端后走 add_manual_peer 的单播 HELLO 通道完成认证。
+fn spawn_mdns_actor(
+    node_id_hex: &str,
+    zone_id_hex: &str,
+    discovery_port: u16,
+    interface_ip: Option<Ipv4Addr>,
+    manual_tx: tokio::sync::mpsc::UnboundedSender<SocketAddrV4>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
+    use std::collections::HashMap;
+
+    let mdns = ServiceDaemon::new()?;
+    // 指定网卡时收敛组播范围：多虚拟网卡环境（WSL/Hyper-V）跨网卡组播不可达，
+    // 全接口监听只会收到自身回环副本
+    if let Some(ip) = interface_ip {
+        use mdns_sd::IfKind;
+        mdns.disable_interface(IfKind::All)?;
+        mdns.enable_interface(IfKind::from(std::net::IpAddr::V4(ip)))?;
+        debug!("mDNS 已收敛到网卡 {ip}");
+    }
+    let instance = format!("{node_id_hex}._lanzone._udp.local.");
+    let host = format!("{node_id_hex}.local.");
+    let props = HashMap::from([("zone_id".to_string(), zone_id_hex.to_string())]);
+    // 多网卡环境必须 addr_auto：由 daemon 在所有在线接口上宣告本机地址，
+    // 否则 addresses 为空、对端查询得到的结果无法解析到 IP
+    let info = ServiceInfo::new(
+        "_lanzone._udp.local.",
+        node_id_hex,
+        &host,
+        "",
+        discovery_port,
+        Some(props),
+    )?
+    .enable_addr_auto();
+    mdns.register(info)?;
+
+    let receiver = mdns.browse("_lanzone._udp.local.")?;
+    let zone = zone_id_hex.to_string();
+    let self_instance = instance;
+    tokio::spawn(async move {
+        // 解析结果去抖：同一 node 只转发一次（认证后重复 HELLO 无害但浪费）
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        while let Ok(event) = receiver.recv_async().await {
+            if let ServiceEvent::ServiceResolved(info) = event {
+                let fullname = info.get_fullname().to_string();
+                if fullname == self_instance {
+                    continue;
+                }
+                let zone_match = info
+                    .get_property_val_str("zone_id")
+                    .map(|z| z == zone)
+                    .unwrap_or(false);
+                if !zone_match {
+                    continue;
+                }
+                let Some(ip) = info
+                    .get_addresses()
+                    .iter()
+                    .find_map(|ip| match ip {
+                        std::net::IpAddr::V4(v4) => Some(*v4),
+                        _ => None,
+                    })
+                else {
+                    continue;
+                };
+                let target = std::net::SocketAddrV4::new(ip, info.get_port() as u16);
+                if seen.insert(fullname) {
+                    debug!("mDNS 解析到同 Zone 对端: {target}");
+                    let _ = manual_tx.send(target);
+                }
+            }
+        }
+    });
+    Ok(())
 }
 
 impl DiscoveryService {
@@ -880,6 +974,7 @@ mod tests {
             caps: caps::FILE_TRANSFER | caps::TEXT_MESSAGE,
             interface_ip: None,
             invisible: false,
+            enable_mdns: None,
         })
         .unwrap();
         let (handle_b, mut rx_b) = start(DiscoveryConfig {
@@ -891,6 +986,7 @@ mod tests {
             caps: caps::FILE_TRANSFER,
             interface_ip: None,
             invisible: false,
+            enable_mdns: None,
         })
         .unwrap();
 
@@ -925,6 +1021,7 @@ mod tests {
             caps: caps::FILE_TRANSFER | caps::TEXT_MESSAGE,
             interface_ip: None,
             invisible: true,
+            enable_mdns: None,
         })
         .unwrap();
         let (visible, mut visible_ev) = start(DiscoveryConfig {
@@ -936,6 +1033,7 @@ mod tests {
             caps: caps::FILE_TRANSFER | caps::TEXT_MESSAGE,
             interface_ip: None,
             invisible: false,
+            enable_mdns: None,
         })
         .unwrap();
 
@@ -976,6 +1074,7 @@ mod tests {
             caps: 0,
             interface_ip: None,
             invisible: false,
+            enable_mdns: None,
         })
         .unwrap();
         let (handle_b, mut rx_b) = start(DiscoveryConfig {
@@ -987,6 +1086,7 @@ mod tests {
             caps: 0,
             interface_ip: None,
             invisible: false,
+            enable_mdns: None,
         })
         .unwrap();
 
@@ -1018,6 +1118,7 @@ mod tests {
             caps: 0,
             interface_ip: None,
             invisible: false,
+            enable_mdns: None,
         })
         .unwrap();
         let (handle_b, mut rx_b) = start(DiscoveryConfig {
@@ -1029,6 +1130,7 @@ mod tests {
             caps: 0,
             interface_ip: None,
             invisible: false,
+            enable_mdns: None,
         })
         .unwrap();
         assert_ne!(handle_a.zone_id, handle_b.zone_id);

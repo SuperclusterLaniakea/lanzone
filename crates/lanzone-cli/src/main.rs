@@ -339,6 +339,7 @@ async fn discover_only(common: CommonArgs, once: Option<u64>) -> Result<()> {
             | caps::WHITEBOARD,
         interface_ip: parse_interface(&common.interface)?,
         invisible: false,
+        enable_mdns: Some(true),
     })
     .context("启动发现服务失败")?;
 
@@ -434,6 +435,7 @@ fn build_service_config(common: &CommonArgs) -> Result<ServiceConfig> {
         db_password: lanzone_core::secret::DEFAULT_DB_PASSWORD.into(),
         interface_ip: parse_interface(&common.interface)?,
         invisible: false,
+        enable_mdns: Some(true),
     })
 }
 
@@ -1026,6 +1028,7 @@ async fn net_check(common: CommonArgs, wait: u64) -> Result<()> {
         caps: caps::FILE_TRANSFER | caps::TEXT_MESSAGE | caps::FOLDER_TRANSFER,
         interface_ip: selected_ip,
         invisible: false,
+        enable_mdns: Some(true),
     };
     let (handle, mut events) = lanzone_discovery::start(cfg)?;
     let deadline = Instant::now() + Duration::from_secs(wait);
@@ -1078,6 +1081,7 @@ async fn add_peer(common: CommonArgs, addr: &str, wait: u64) -> Result<()> {
             | caps::WHITEBOARD,
         interface_ip: parse_interface(&common.interface)?,
         invisible: false,
+        enable_mdns: Some(true),
     })
     .context("启动发现服务失败")?;
     let trimmed = addr.trim();

@@ -101,12 +101,19 @@ pub struct AppSettings {
     /// 详细日志：开启后核心/UI 日志级别提升为 debug，崩溃报告含更多上下文
     #[serde(default)]
     pub verbose_log: bool,
+    /// mDNS 兜底发现（广播被禁但组播可用的网络）
+    #[serde(default = "default_true")]
+    pub enable_mdns: bool,
     /// 手动添加的邻居地址（IP 或 IP:发现端口）；广播被禁时的兜底发现
     #[serde(default)]
     pub manual_peers: Vec<String>,
 }
 
 fn default_sound_enabled() -> bool {
+    true
+}
+
+fn default_true() -> bool {
     true
 }
 
@@ -221,6 +228,7 @@ impl Default for AppSettings {
             sound_enabled: true,
             sound_volume: default_sound_volume(),
             verbose_log: false,
+            enable_mdns: true,
             manual_peers: Vec::new(),
         }
     }
@@ -843,6 +851,7 @@ pub fn start_controller(mut settings: AppSettings) -> (mpsc::Sender<UiCommand>, 
                 .as_deref()
                 .and_then(|s| s.trim().parse::<std::net::Ipv4Addr>().ok()),
             invisible: settings.online_status == "invisible",
+            enable_mdns: Some(settings.enable_mdns),
         };
         let Ok((service, mut events)) = LanZoneService::start(cfg).await else {
             let _ = evt_tx.send(UiEvent::Error("核心服务启动失败".into())).await;

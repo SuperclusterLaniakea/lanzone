@@ -2716,6 +2716,22 @@ impl OrbBoard {
                 )
                 .child(div().text_xs().text_color(rgb(p.muted)).child("Zone 名称（需重启生效）"))
                 .child(inputs.zone_name.clone())
+                .child(theme::btn(
+                    "set-mdns",
+                    if self.settings.enable_mdns { "📡 mDNS 兜底发现: 已开启" } else { "📡 mDNS 兜底发现: 已关闭" },
+                    if self.settings.enable_mdns { theme::ButtonKind::Active } else { theme::ButtonKind::Secondary },
+                    dark, {
+                        let this = this.clone();
+                        move |_, cx| {
+                            let _ = this.update(cx, |b, cx| {
+                                b.settings.enable_mdns = !b.settings.enable_mdns;
+                                b.settings.save(&b.settings_path);
+                                b.notify("广播被禁但组播可用的网络可走 mDNS 发现；点击「保存并重启生效」应用", ToastTone::Info);
+                                cx.notify();
+                            });
+                        }
+                    })
+                )
                 .child(div().text_xs().text_color(rgb(p.muted)).child("Zone Token（永不明文传输，需重启生效）"))
                 .child(inputs.zone_token.clone())
                 .child(div().text_xs().text_color(rgb(p.muted)).child("接收保存目录"))

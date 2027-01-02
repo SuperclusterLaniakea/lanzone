@@ -75,6 +75,8 @@ pub struct ServiceConfig {
     pub interface_ip: Option<Ipv4Addr>,
     /// 隐身：不广播自身存在，但可监听并主动连接邻居
     pub invisible: bool,
+    /// mDNS 兜底发现（None=关闭；Some(true)=启用，广播被禁但组播可用的网络兜底）
+    pub enable_mdns: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -249,6 +251,7 @@ impl LanZoneService {
             transport_port: config.transport_port,
             interface_ip: config.interface_ip,
             invisible: config.invisible,
+            enable_mdns: config.enable_mdns,
             caps: lanzone_proto::caps::FILE_TRANSFER
                 | lanzone_proto::caps::FOLDER_TRANSFER
                 | lanzone_proto::caps::TEXT_MESSAGE
