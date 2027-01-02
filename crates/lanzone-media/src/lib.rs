@@ -8,6 +8,7 @@
 
 pub mod audio;
 pub mod recording;
+pub mod video;
 
 pub use recording::RecordingSink;
 
@@ -234,6 +235,8 @@ pub enum MediaEvent {
     /// 中继音频帧：当选中继收到某成员的 Opus 帧后上报，
     /// 由协调器以 `RELAY_AUDIO_PREFIX` 前缀转发给其他成员的会话。
     RelayAudio { from: String, bytes: Vec<u8> },
+    /// 远端 H264 视频帧（str0m 帧级 API 已重组完整帧）。
+    VideoFrame { from: String, bytes: Vec<u8> },
     Error(String),
 }
 
@@ -261,6 +264,13 @@ pub struct MediaSession {
     recorder: Option<RecordingSink>,
     /// 当选中继模式：收到的音频帧上报 RelayAudio，由协调器转发给其他成员。
     relay: bool,
+    /// 视频轨道：JPEG 输入队列（set_video_sender 注入）、协商出的 mid/PT、
+    /// 懒加载的 H264 编码器与 90kHz RTP 时间基。
+    video_rx: Option<mpsc::Receiver<Vec<u8>>>,
+    video_mid: Option<Mid>,
+    video_pt: Option<Pt>,
+    video_encoder: Option<video::VideoEncoder>,
+    video_rtp_time: u64,
 }
 
 fn start_audio(config: &MediaConfig) -> (
@@ -293,6 +303,14 @@ fn opus_pt(rtc: &Rtc) -> Option<Pt> {
         .map(|p| p.pt())
 }
 
+fn h264_pt(rtc: &Rtc) -> Option<Pt> {
+    rtc.codec_config()
+        .params()
+        .iter()
+        .find(|p| p.spec().codec == Codec::H264)
+        .map(|p| p.pt())
+}
+
 impl MediaSession {
     /// 作为发起方创建 Offer（含数据通道），返回 (会话, SDP Offer 字符串)。
     pub async fn create_offer(
@@ -305,6 +323,8 @@ impl MediaSession {
         let mut change = rtc.sdp_api();
         let channel_id = change.add_channel(DATA_CHANNEL_LABEL.to_string());
         change.add_media(MediaKind::Audio, Direction::SendRecv, None, None, None);
+        // 视频轨道：摄像头画面走 H264 RTP（信令层仅保留控制，不再传 JPEG b64）
+        change.add_media(MediaKind::Video, Direction::SendRecv, None, None, None);
         let (offer, pending) = change
             .apply()
             .ok_or_else(|| MediaError::State("创建 Offer 失败".into()))?;
@@ -327,6 +347,11 @@ impl MediaSession {
             rtp_time: 0,
             recorder: None,
             relay: false,
+            video_rx: None,
+            video_mid: None,
+            video_pt: None,
+            video_encoder: None,
+            video_rtp_time: 0,
         };
         let sdp = offer.to_sdp_string();
         Ok((session, sdp))
@@ -364,6 +389,11 @@ impl MediaSession {
                 rtp_time: 0,
                 recorder: None,
                 relay: false,
+                video_rx: None,
+                video_mid: None,
+                video_pt: None,
+                video_encoder: None,
+                video_rtp_time: 0,
             },
             answer.to_sdp_string(),
         ))
@@ -378,6 +408,39 @@ impl MediaSession {
     /// 供协调器转发给其他成员（本端照常播放，不受影响）。
     pub fn set_relay(&mut self, on: bool) {
         self.relay = on;
+    }
+
+    /// 注入视频发送队列：队列里是摄像头采集的 JPEG 帧，
+    /// 会话内部转 H264 后经协商的视频轨道（RTP）发送。
+    pub fn set_video_sender(&mut self, rx: mpsc::Receiver<Vec<u8>>) {
+        self.video_rx = Some(rx);
+    }
+
+    /// 编码一帧 JPEG 并经视频轨道写出（90kHz 时钟，30fps 步进）。
+    fn send_video_jpeg(&mut self, jpeg: &[u8]) -> Result<(), MediaError> {
+        let Some(mid) = self.video_mid else {
+            return Ok(()); // 视频轨未协商（旧版本对端），静默丢弃
+        };
+        let Some(pt) = self.video_pt else {
+            return Ok(());
+        };
+        let Some(writer) = self.rtc.writer(mid) else {
+            return Ok(());
+        };
+        let encoder = match self.video_encoder.as_mut() {
+            Some(enc) => enc,
+            None => {
+                let Ok(enc) = video::VideoEncoder::new() else {
+                    return Err(MediaError::State("H264 编码器初始化失败".into()));
+                };
+                self.video_encoder.insert(enc)
+            }
+        };
+        let h264 = encoder.encode_jpeg(jpeg).map_err(MediaError::State)?;
+        let time = MediaTime::new(self.video_rtp_time, Frequency::NINETY_KHZ);
+        self.video_rtp_time = self.video_rtp_time.wrapping_add(3000); // 30fps
+        writer.write(pt, Instant::now(), time, h264.as_slice())?;
+        Ok(())
     }
 
     pub fn accept_answer(&mut self, answer_sdp: &str) -> Result<(), MediaError> {
@@ -432,6 +495,7 @@ impl MediaSession {
         let mut buf = vec![0u8; 2000];
         let mut connected = false;
         let mut mic_rx = self.mic_rx.take();
+        let mut video_rx = self.video_rx.take();
         let audio_status = self.audio_status.message();
         let _ = events.send(MediaEvent::AudioStatus(audio_status)).await;
 
@@ -462,6 +526,16 @@ impl MediaSession {
                         }, if connected => {
                             if let Err(e) = self.send_opus(packet) {
                                 tracing::debug!("语音包发送失败: {e}");
+                            }
+                        }
+                        Some(jpeg) = async {
+                            match video_rx.as_mut() {
+                                Some(rx) => rx.recv().await,
+                                None => std::future::pending().await,
+                            }
+                        }, if connected => {
+                            if let Err(e) = self.send_video_jpeg(&jpeg) {
+                                tracing::debug!("视频帧发送失败: {e}");
                             }
                         }
                         recv = self.socket.recv_from(&mut buf) => {
@@ -523,6 +597,11 @@ impl MediaSession {
                             if self.audio_pt.is_none() {
                                 self.audio_pt = opus_pt(&self.rtc);
                             }
+                        } else if meta.kind == MediaKind::Video {
+                            self.video_mid = Some(meta.mid);
+                            if self.video_pt.is_none() {
+                                self.video_pt = h264_pt(&self.rtc);
+                            }
                         }
                     }
                     Event::MediaData(data) => {
@@ -542,6 +621,14 @@ impl MediaSession {
                                     })
                                     .await;
                             }
+                        } else if data.params.spec().codec == Codec::H264 {
+                            // 远端视频帧：交协调器解码后走现有 UI 显示路径
+                            let _ = events
+                                .send(MediaEvent::VideoFrame {
+                                    from: self.peer_id.clone(),
+                                    bytes: data.data.to_vec(),
+                                })
+                                .await;
                         }
                     }
                     _ => {}

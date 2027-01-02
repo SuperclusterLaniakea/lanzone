@@ -903,6 +903,8 @@ pub fn start_controller(mut settings: AppSettings) -> (mpsc::Sender<UiCommand>, 
         );
         let mut known_peers: std::collections::HashSet<String> = std::collections::HashSet::new();
         let (frame_tx, mut frame_rx) = mpsc::channel::<(String, lanzone_media::MediaSignal)>(32);
+        // 摄像头采集 JPEG → 通话会话视频轨（RTP/H264）。与信令 frame_tx 分流。
+        let (camera_jpeg_tx, mut camera_jpeg_rx) = mpsc::channel::<(String, Vec<u8>)>(8);
         let mut screen_capture: Option<lanzone_platform::screen::ScreenCapture> = None;
         let mut camera_capture: Option<lanzone_platform::camera::CameraCapture> = None;
         let screen_seq = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -1192,11 +1194,28 @@ pub fn start_controller(mut settings: AppSettings) -> (mpsc::Sender<UiCommand>, 
                             coord.relay_audio(from, bytes);
                         }
                     }
+                    // 远端视频帧（RTP/H264）：解码为 JPEG 复用现有通话画面显示路径
+                    if let lanzone_media::MediaEvent::VideoFrame { from, bytes } = &mev {
+                        if let Some(coord) = coordinator.as_mut() {
+                            if let Some(jpeg) = coord.decode_video_frame(from, bytes) {
+                                let _ = evt_tx.send(UiEvent::CameraFrameReceived {
+                                    from: from.clone(),
+                                    jpeg_b64: lanzone_platform::screen::encode_frame_jpeg_b64(&jpeg),
+                                }).await;
+                            }
+                        }
+                    }
                     if let Some(n) = notice {
                         let _ = evt_tx.send(n).await;
                     }
                     if evt_tx.send(UiEvent::MediaEvent(mev)).await.is_err() {
                         break;
+                    }
+                }
+                // 摄像头采集帧：送进对应通话会话的视频轨（内部转 H264/RTP）
+                Some((peer, jpeg)) = camera_jpeg_rx.recv() => {
+                    if let Some(coord) = coordinator.as_ref() {
+                        coord.send_video_frame(&peer, &jpeg);
                     }
                 }
                 Some((peer, signal)) = sig_rx.recv() => {
@@ -1448,22 +1467,14 @@ pub fn start_controller(mut settings: AppSettings) -> (mpsc::Sender<UiCommand>, 
                         }
                         UiCommand::StartCamera { peer, session_id } => {
                             drop(camera_capture.take());
-                            let sink_tx = frame_tx.clone();
+                            let sink_tx = camera_jpeg_tx.clone();
                             let sink_peer = peer.clone();
-                            let sink_sid = session_id.clone();
-                            let seq = screen_seq.clone();
+                            let _sink_sid = session_id.clone();
                             match lanzone_platform::camera::start_capture(
                                 settings.camera_device.as_deref(),
                                 move |jpeg| {
-                                    let n = seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                                    let _ = sink_tx.try_send((
-                                        sink_peer.clone(),
-                                        lanzone_media::MediaSignal::CameraFrame {
-                                            session_id: sink_sid.clone(),
-                                            seq: n,
-                                            jpeg_b64: lanzone_platform::screen::encode_frame_jpeg_b64(&jpeg),
-                                        },
-                                    ));
+                                    // 视频走会话 RTP/H264 轨道；信令层不再传 JPEG b64
+                                    let _ = sink_tx.try_send((sink_peer.clone(), jpeg.to_vec()));
                                 },
                             ) {
                                 Ok(cap) => {
@@ -1483,7 +1494,7 @@ pub fn start_controller(mut settings: AppSettings) -> (mpsc::Sender<UiCommand>, 
                                 }
                             }
                         }
-                        UiCommand::SwitchCamera { peer, session_id } => {
+                        UiCommand::SwitchCamera { peer, session_id: _ } => {
                             let cams = lanzone_platform::camera::list_cameras();
                             if cams.len() < 2 {
                                 let _ = evt_tx.send(UiEvent::CallStatus {
@@ -1503,21 +1514,12 @@ pub fn start_controller(mut settings: AppSettings) -> (mpsc::Sender<UiCommand>, 
                             settings.save(&AppSettings::settings_path());
                             drop(camera_capture.take());
                             let sink_peer = peer.clone();
-                            let sink_sid = session_id.clone();
-                            let sink_tx = frame_tx.clone();
-                            let seq = screen_seq.clone();
+                            let sink_tx = camera_jpeg_tx.clone();
                             match lanzone_platform::camera::start_capture(
                                 Some(&next),
                                 move |jpeg| {
-                                    let n = seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                                    let _ = sink_tx.try_send((
-                                        sink_peer.clone(),
-                                        lanzone_media::MediaSignal::CameraFrame {
-                                            session_id: sink_sid.clone(),
-                                            seq: n,
-                                            jpeg_b64: lanzone_platform::screen::encode_frame_jpeg_b64(&jpeg),
-                                        },
-                                    ));
+                                    // 视频走会话 RTP/H264 轨道；信令层不再传 JPEG b64
+                                    let _ = sink_tx.try_send((sink_peer.clone(), jpeg.to_vec()));
                                 },
                             ) {
                                 Ok(cap) => {

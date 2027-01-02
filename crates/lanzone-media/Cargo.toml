@@ -12,6 +12,8 @@ tokio.workspace = true
 tracing.workspace = true
 thiserror.workspace = true
 str0m = "0.25"
+openh264 = "0.9"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 cpal = "0.15"
 opus = "0.3"
 local-ip-address.workspace = true

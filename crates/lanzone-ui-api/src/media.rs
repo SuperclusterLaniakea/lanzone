@@ -22,6 +22,8 @@ use crate::UiEvent;
 pub struct ActiveSession {
     pub session_id: String,
     pub cmd_tx: mpsc::Sender<Vec<u8>>,
+    /// 视频发送通道：摄像头采集的 JPEG 帧经会话转 H264 走 RTP 视频轨。
+    pub video_tx: mpsc::Sender<Vec<u8>>,
     pub peer_id: String,
     pub audio_muted: bool,
     pub video_muted: bool,
@@ -49,6 +51,8 @@ pub struct MediaCoordinator {
     last_announced_relay: Option<String>,
     /// 当前会议成员（含自己）。非空时拓扑与中继选举基于会议成员而非全体邻居。
     meeting_members: Vec<String>,
+    /// 远端视频解码器（每对端一个）：H264 帧 → JPEG。
+    video_decoders: HashMap<String, Result<lanzone_media::video::VideoDecoder, String>>,
 }
 
 impl MediaCoordinator {
@@ -73,6 +77,7 @@ impl MediaCoordinator {
             meeting_peers: HashSet::new(),
             last_announced_relay: None,
             meeting_members: Vec::new(),
+            video_decoders: HashMap::new(),
         }
     }
 
@@ -485,6 +490,8 @@ impl MediaCoordinator {
             session.set_relay(true);
         }
         let (cmd_tx, cmd_rx) = mpsc::channel(32);
+        let (video_tx, video_rx) = mpsc::channel(8);
+        session.set_video_sender(video_rx);
         let evt_tx = self.event_tx.clone();
         if let Some(rec) = self.recorder.clone() {
             session.set_recorder(rec);
@@ -499,12 +506,37 @@ impl MediaCoordinator {
             ActiveSession {
                 session_id,
                 cmd_tx,
+                video_tx,
                 peer_id: peer_key,
                 audio_muted: false,
                 video_muted: false,
                 hand_raised: false,
             },
         );
+    }
+
+    /// 发送一帧摄像头 JPEG 到对端会话（会话内部转 H264 走 RTP 视频轨）。
+    /// 会话不存在或视频队列满（编码跟不上采集）时丢弃，保持实时性优先。
+    pub fn send_video_frame(&self, peer: &str, jpeg: &[u8]) {
+        if let Some(s) = self.sessions.get(peer) {
+            let _ = s.video_tx.try_send(jpeg.to_vec());
+        }
+    }
+
+    /// 解码远端 H264 帧为 JPEG（复用现有 `CameraFrameReceived` UI 显示路径）。
+    /// 解码器按对端懒加载；新会话建立时清掉旧解码器避免状态错位。
+    pub fn decode_video_frame(&mut self, from: &str, h264: &[u8]) -> Option<Vec<u8>> {
+        if !self.sessions.contains_key(from) {
+            self.video_decoders.remove(from);
+        }
+        let dec = self
+            .video_decoders
+            .entry(from.to_string())
+            .or_insert_with(lanzone_media::video::VideoDecoder::new);
+        match dec {
+            Ok(d) => d.decode_h264_to_jpeg(h264, 65).ok().flatten(),
+            Err(_) => None,
+        }
     }
 
     /// 中继音频转发：把某成员的 Opus 帧发给会议内其他成员的会话
@@ -631,11 +663,13 @@ mod tests {
         let mut c = MediaCoordinator::new("node-a".into(), event_tx, ui_tx, sig_tx);
         let mut mk_active = |id: &str| {
             let (tx, mut rx) = mpsc::channel::<Vec<u8>>(8);
+            let (vtx, _vrx) = mpsc::channel::<Vec<u8>>(8);
             c.sessions.insert(
                 id.to_string(),
                 ActiveSession {
                     session_id: format!("s-{id}"),
                     cmd_tx: tx,
+                    video_tx: vtx,
                     peer_id: id.to_string(),
                     audio_muted: false,
                     video_muted: false,
