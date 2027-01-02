@@ -1,5 +1,8 @@
 # LanZone
 
+[![CI](https://github.com/SuperclusterLaniakea/lanzone/actions/workflows/ci.yml/badge.svg)](https://github.com/SuperclusterLaniakea/lanzone/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+
 > 无服务器、纯 P2P 的局域网文件分享与协作软件。  
 > 覆盖 Windows / Linux / ARM / Android，桌面端 Rust + GPUI，Android 端 Jetpack Compose + UniFFI。
 
